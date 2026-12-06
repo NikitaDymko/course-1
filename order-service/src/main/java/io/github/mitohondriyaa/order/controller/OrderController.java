@@ -2,6 +2,7 @@ package io.github.mitohondriyaa.order.controller;
 
 import io.github.mitohondriyaa.order.dto.OrderRequest;
 import io.github.mitohondriyaa.order.dto.OrderResponse;
+import io.github.mitohondriyaa.order.dto.PageResponse;
 import io.github.mitohondriyaa.order.model.AuditLogEntry;
 import io.github.mitohondriyaa.order.model.OrderStatus;
 import io.github.mitohondriyaa.order.model.PaymentMethod;
@@ -34,8 +35,12 @@ public class OrderController {
 
     @GetMapping("/my")
     @ResponseStatus(HttpStatus.OK)
-    public List<OrderResponse> getOrdersByUserId(@AuthenticationPrincipal Jwt jwt) {
-        return orderService.getOrdersByUserId(jwt.getSubject());
+    public PageResponse<OrderResponse> getOrdersByUserId(
+        @AuthenticationPrincipal Jwt jwt,
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return orderService.getOrdersByUserId(jwt.getSubject(), page, size);
     }
 
     @GetMapping("/my/{id}")
@@ -84,6 +89,12 @@ public class OrderController {
         return orderService.markReady(id, jwt);
     }
 
+    @PostMapping("/{id}/refund")
+    @ResponseStatus(HttpStatus.OK)
+    public OrderResponse refundOrder(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
+        return orderService.refundOrder(id, jwt);
+    }
+
     @PostMapping("/{id}/issue")
     @ResponseStatus(HttpStatus.OK)
     public OrderResponse issueOrder(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
@@ -92,14 +103,21 @@ public class OrderController {
 
     @GetMapping("/report")
     @ResponseStatus(HttpStatus.OK)
-    public List<OrderResponse> getOrdersByStatus(@RequestParam OrderStatus status) {
-        return orderService.getOrdersByStatus(status);
+    public PageResponse<OrderResponse> getOrdersByStatus(
+        @RequestParam(required = false) OrderStatus status,
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return orderService.getOrdersByStatus(status, page, size);
     }
 
     @GetMapping("/audit")
     @ResponseStatus(HttpStatus.OK)
-    public List<AuditLogEntry> getAuditLog() {
-        return auditService.getAll();
+    public PageResponse<AuditLogEntry> getAuditLog(
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return auditService.getAll(page, size);
     }
 
     @GetMapping("/{id}/audit")

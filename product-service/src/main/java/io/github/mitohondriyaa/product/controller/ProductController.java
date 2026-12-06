@@ -1,5 +1,6 @@
 package io.github.mitohondriyaa.product.controller;
 
+import io.github.mitohondriyaa.product.dto.PageResponse;
 import io.github.mitohondriyaa.product.dto.ProductRequest;
 import io.github.mitohondriyaa.product.dto.ProductResponse;
 import io.github.mitohondriyaa.product.service.ProductService;
@@ -9,7 +10,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
-import java.util.List;
 
 @RequiredArgsConstructor
 @RestController
@@ -23,16 +23,27 @@ public class ProductController {
         return productService.createProduct(productRequest);
     }
 
+    /**
+     * Страница каталога: {@code ?page=0&size=20}. Размер ограничен сотней,
+     * чтобы клиент не мог запросить весь каталог одним запросом.
+     */
     @GetMapping
     @ResponseStatus(HttpStatus.OK)
-    public List<ProductResponse> getAllProducts() {
-        return productService.getAllProducts();
+    public PageResponse<ProductResponse> getAllProducts(
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return productService.getAllProducts(page, size);
     }
 
     @GetMapping("/search")
     @ResponseStatus(HttpStatus.OK)
-    public List<ProductResponse> searchBySkuPrefix(@RequestParam("prefix") String prefix) {
-        return productService.searchBySkuPrefix(prefix);
+    public PageResponse<ProductResponse> searchBySkuPrefix(
+        @RequestParam("prefix") String prefix,
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return productService.searchBySkuPrefix(prefix, page, size);
     }
 
     @GetMapping("/{id}")

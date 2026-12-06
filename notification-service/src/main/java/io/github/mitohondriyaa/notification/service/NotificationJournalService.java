@@ -1,81 +1,74 @@
 package io.github.mitohondriyaa.notification.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.mitohondriyaa.notification.dto.PageResponse;
 import io.github.mitohondriyaa.notification.model.CallTask;
 import io.github.mitohondriyaa.notification.model.NotificationRecord;
+import io.github.mitohondriyaa.notification.repository.CallTaskRepository;
+import io.github.mitohondriyaa.notification.repository.NotificationRecordRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Журнал уведомлений и задания на звонок. Простое хранение в Redis-списках.
+ * Журнал уведомлений и задачи на обзвон клиентов.
+ * Хранятся в MySQL (таблицы {@code t_notification_records} и {@code t_call_tasks}).
  */
 @Service
 @RequiredArgsConstructor
 public class NotificationJournalService {
-    private static final String JOURNAL_KEY = "notification:journal";
-    private static final String CALL_TASKS_KEY = "notification:call-tasks";
+    private static final int MAX_PAGE_SIZE = 100;
 
-    private final StringRedisTemplate stringRedisTemplate;
-    private final ObjectMapper objectMapper;
+    private final NotificationRecordRepository notificationRecordRepository;
+    private final CallTaskRepository callTaskRepository;
 
+    @Transactional
     public void addRecord(NotificationRecord record) {
-        try {
-            stringRedisTemplate.opsForList()
-                .rightPush(JOURNAL_KEY, objectMapper.writeValueAsString(record));
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to store notification record", e);
-        }
+        notificationRecordRepository.save(record);
     }
 
+    @Transactional(readOnly = true)
     public List<NotificationRecord> getJournal() {
-        List<String> raw = stringRedisTemplate.opsForList().range(JOURNAL_KEY, 0, -1);
-        List<NotificationRecord> result = new ArrayList<>();
-        if (raw == null) {
-            return result;
-        }
-        for (String json : raw) {
-            try {
-                result.add(objectMapper.readValue(json, NotificationRecord.class));
-            } catch (Exception ignored) {
-                // пропускаем повреждённые записи
-            }
-        }
-        return result;
+        return notificationRecordRepository.findAll();
     }
 
+    @Transactional(readOnly = true)
+    public PageResponse<NotificationRecord> getJournal(int page, int size) {
+        Pageable pageable = pageable(page, size);
+        Page<NotificationRecord> records = notificationRecordRepository.findAll(pageable);
+        return PageResponse.of(records, record -> record);
+    }
+
+    @Transactional
     public void addCallTask(CallTask task) {
-        try {
-            stringRedisTemplate.opsForList()
-                .rightPush(CALL_TASKS_KEY, objectMapper.writeValueAsString(task));
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to store call task", e);
-        }
+        callTaskRepository.save(task);
     }
 
+    @Transactional(readOnly = true)
     public List<CallTask> getCallTasks() {
-        List<String> raw = stringRedisTemplate.opsForList().range(CALL_TASKS_KEY, 0, -1);
-        List<CallTask> result = new ArrayList<>();
-        if (raw == null) {
-            return result;
-        }
-        for (String json : raw) {
-            try {
-                result.add(objectMapper.readValue(json, CallTask.class));
-            } catch (Exception ignored) {
-                // пропускаем повреждённые записи
-            }
-        }
-        return result;
+        return callTaskRepository.findAll();
     }
 
+    @Transactional(readOnly = true)
+    public PageResponse<CallTask> getCallTasks(int page, int size) {
+        Pageable pageable = pageable(page, size);
+        Page<CallTask> tasks = callTaskRepository.findAll(pageable);
+        return PageResponse.of(tasks, task -> task);
+    }
+
+    @Transactional(readOnly = true)
     public List<NotificationRecord> getJournalByOrder(String orderNumber) {
-        return getJournal().stream()
-            .filter(record -> orderNumber.equals(record.getOrderNumber()))
-            .toList();
+        return notificationRecordRepository.findByOrderNumberOrderByIdAsc(orderNumber);
+    }
+
+    private Pageable pageable(int page, int size) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        return PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.ASC, "id"));
     }
 }

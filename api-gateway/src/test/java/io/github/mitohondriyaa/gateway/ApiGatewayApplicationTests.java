@@ -30,7 +30,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 
 /**
- * Тесты шлюза. Внешние зависимости (Keycloak и три сервиса) подменяются
+ * Тесты шлюза. Внешние зависимости (Keycloak и четыре сервиса) подменяются
  * WireMock-заглушками, поэтому тесты не требуют запущенной инфраструктуры.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -40,6 +40,7 @@ class ApiGatewayApplicationTests {
     static WireMockServer productServer;
     static WireMockServer orderServer;
     static WireMockServer inventoryServer;
+    static WireMockServer notificationServer;
     static RSAKey rsaKey;
     static String token;
 
@@ -51,10 +52,12 @@ class ApiGatewayApplicationTests {
         productServer = new WireMockServer(options().dynamicPort());
         orderServer = new WireMockServer(options().dynamicPort());
         inventoryServer = new WireMockServer(options().dynamicPort());
+        notificationServer = new WireMockServer(options().dynamicPort());
         authServer.start();
         productServer.start();
         orderServer.start();
         inventoryServer.start();
+        notificationServer.start();
 
         // Ключ для подписи тестового JWT и публикация JWKS в заглушке Keycloak.
         rsaKey = new RSAKeyGenerator(2048).keyID("test-key").generate();
@@ -75,7 +78,7 @@ class ApiGatewayApplicationTests {
                 .withBody(jwks)));
 
         // Заглушки сервисов: любой запрос отвечает 200 с простым телом.
-        for (WireMockServer server : List.of(productServer, orderServer, inventoryServer)) {
+        for (WireMockServer server : List.of(productServer, orderServer, inventoryServer, notificationServer)) {
             server.stubFor(WireMock.any(WireMock.anyUrl())
                 .willReturn(aResponse()
                     .withHeader("Content-Type", "application/json")
@@ -92,7 +95,7 @@ class ApiGatewayApplicationTests {
             .issueTime(new Date())
             .expirationTime(Date.from(Instant.now().plusSeconds(600)))
             .claim("realm_access", Map.of("roles",
-                List.of("SELLER", "MANAGER", "INVENTORY_MANAGER", "STOREKEEPER")))
+                List.of("SELLER", "MANAGER", "STOREKEEPER")))
             .build();
 
         SignedJWT jwt = new SignedJWT(
@@ -109,6 +112,7 @@ class ApiGatewayApplicationTests {
         registry.add("product.url", () -> "http://localhost:" + productServer.port());
         registry.add("order.url", () -> "http://localhost:" + orderServer.port());
         registry.add("inventory.url", () -> "http://localhost:" + inventoryServer.port());
+        registry.add("notification.url", () -> "http://localhost:" + notificationServer.port());
     }
 
     @BeforeEach
@@ -154,11 +158,23 @@ class ApiGatewayApplicationTests {
         inventoryServer.verify(WireMock.getRequestedFor(urlEqualTo("/api/inventory")));
     }
 
+    @Test
+    void shouldProxyToNotificationService() {
+        webTestClient.get()
+            .uri("/api/notification/journal")
+            .header("Authorization", "Bearer " + token)
+            .exchange()
+            .expectStatus().isOk();
+
+        notificationServer.verify(WireMock.getRequestedFor(urlEqualTo("/api/notification/journal")));
+    }
+
     @AfterAll
     static void stopStubs() {
         authServer.stop();
         productServer.stop();
         orderServer.stop();
         inventoryServer.stop();
+        notificationServer.stop();
     }
 }

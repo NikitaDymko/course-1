@@ -35,14 +35,16 @@ web-ui/
 
 | Вкладка | Действия | Эндпоинты |
 |---|---|---|
-| **Каталог** | Список товаров, поиск по префиксу, карточка товара | `GET /api/product`, `GET /api/product/search?prefix=`, `GET /api/product/{id}` |
+| **Каталог** | Список товаров, поиск по префиксу, карточка товара | `GET /api/product?page=&size=`, `GET /api/product/search?prefix=&page=&size=`, `GET /api/product/{id}` |
 | **Товары** | Создание, редактирование, удаление | `POST /api/product`, `PUT /api/product/{id}`, `DELETE /api/product/{id}` |
-| **Остатки** | Просмотр и изменение количества | `GET /api/inventory`, `PUT /api/inventory` |
+| **Остатки** | Просмотр и изменение количества | `GET /api/inventory?page=&size=`, `PUT /api/inventory` |
 | **Заказы** | Создание заказа с позициями и скидкой; приём, отклонение, ожидание оплаты, оплата (наличные/карта), готовность, выдача; журнал по заказу | `POST /api/order`, `POST /api/order/{id}/accept`, `/reject`, `/await-payment`, `/pay?paymentMethod=`, `/ready`, `/issue`, `GET /api/order/{id}/audit` |
-| **Мои заказы** | Список своих заказов, детали, отмена | `GET /api/order/my`, `GET /api/order/my/{id}`, `DELETE /api/order/my/{id}` |
-| **Уведомления** | Журнал уведомлений, задачи на обзвон, фильтр по номеру заказа | `GET /api/notification/journal`, `GET /api/notification/journal/{orderNumber}`, `GET /api/notification/call-tasks` |
-| **Отчёты** | Отчёт по статусу или по всем статусам с итоговой суммой | `GET /api/order/report?status=` |
-| **Аудит** | Журнал аудита, фильтр по ID заказа | `GET /api/order/audit`, `GET /api/order/{id}/audit` |
+| **Мои заказы** | Список своих заказов, детали, отмена | `GET /api/order/my?page=&size=`, `GET /api/order/my/{id}`, `DELETE /api/order/my/{id}` |
+| **Уведомления** | Журнал уведомлений, задачи на обзвон, фильтр по номеру заказа | `GET /api/notification/journal?page=&size=`, `GET /api/notification/journal/{orderNumber}`, `GET /api/notification/call-tasks?page=&size=` |
+| **Отчёты** | Отчёт по статусу или по всем статусам с итоговой суммой | `GET /api/order/report?status=&page=&size=` |
+| **Аудит** | Журнал аудита, фильтр по ID заказа | `GET /api/order/audit?page=&size=`, `GET /api/order/{id}/audit` |
+
+Все списочные таблицы постраничные: `size` по умолчанию 20, максимум 100, внизу таблицы — кнопки «← Назад» / «Вперёд →» и счётчик «Страница X из Y · всего N».
 
 ## Аутентификация
 
@@ -71,7 +73,7 @@ docker compose up -d web-ui
 
 Открыть: `http://localhost:3000`
 
-Тестовый пользователь: `test-user` / `password` (все роли: SELLER, CASHIER, STOREKEEPER, MANAGER, PRODUCT_MANAGER, INVENTORY_MANAGER).
+Тестовый пользователь: `test-user` / `password` (все роли: SELLER, CASHIER, STOREKEEPER, MANAGER, PRODUCT_MANAGER).
 
 ## Проксирование (nginx.conf)
 

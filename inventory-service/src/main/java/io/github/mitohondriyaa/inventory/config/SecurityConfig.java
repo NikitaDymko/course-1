@@ -55,12 +55,12 @@ public class SecurityConfig {
                     "/swagger-ui.html"
                 )
                 .permitAll()
-                // Изменение остатков — кладовщик или менеджер по запасам
+                // Изменение остатков — кладовщик или руководитель
                 .requestMatchers(HttpMethod.PUT, "/api/inventory/**")
-                .hasAnyRole("STOREKEEPER", "INVENTORY_MANAGER", "MANAGER")
-                // Просмотр остатков — кладовщик, продавец, менеджер по запасам
+                .hasAnyRole("STOREKEEPER", "MANAGER")
+                // Просмотр остатков — кладовщик, продавец, руководитель
                 .requestMatchers(HttpMethod.GET, "/api/inventory/**")
-                .hasAnyRole("STOREKEEPER", "SELLER", "INVENTORY_MANAGER", "MANAGER")
+                .hasAnyRole("STOREKEEPER", "SELLER", "MANAGER")
                 .anyRequest()
                 .authenticated())
             .oauth2ResourceServer(oauth2 -> oauth2

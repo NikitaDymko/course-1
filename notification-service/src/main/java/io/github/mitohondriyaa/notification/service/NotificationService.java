@@ -21,7 +21,7 @@ import java.time.LocalDateTime;
 @RequiredArgsConstructor
 public class NotificationService {
     private final JavaMailSender mailSender;
-    private final RedisService redisService;
+    private final ProcessedMessageService processedMessageService;
     private final NotificationJournalService journalService;
 
     @KafkaListener(topics = "inventory-reserved")
@@ -29,7 +29,7 @@ public class NotificationService {
         @Payload InventoryReservedEvent inventoryReservedEvent,
         @Header("messageId") String messageId
     ) {
-        if (redisService.setValue(messageId)) {
+        if (processedMessageService.markProcessed(messageId)) {
             String orderNumber = inventoryReservedEvent.getOrderNumber().toString();
             String email = inventoryReservedEvent.getEmail().toString();
             String firstName = inventoryReservedEvent.getFirstName().toString();
@@ -57,7 +57,7 @@ public class NotificationService {
         @Payload InventoryRejectedEvent inventoryRejectedEvent,
         @Header("messageId") String messageId
     ) {
-        if (redisService.setValue(messageId)) {
+        if (processedMessageService.markProcessed(messageId)) {
             String orderNumber = inventoryRejectedEvent.getOrderNumber().toString();
             String email = inventoryRejectedEvent.getEmail().toString();
             String firstName = inventoryRejectedEvent.getFirstName().toString();
@@ -83,7 +83,7 @@ public class NotificationService {
         @Payload OrderStatusChangedEvent event,
         @Header(value = "messageId", required = false) String messageId
     ) {
-        if (messageId != null && !redisService.setValue(messageId)) {
+        if (!processedMessageService.markProcessed(messageId)) {
             return;
         }
 
@@ -125,7 +125,7 @@ public class NotificationService {
         @Payload OrderIssuedEvent event,
         @Header(value = "messageId", required = false) String messageId
     ) {
-        if (messageId != null && !redisService.setValue(messageId)) {
+        if (!processedMessageService.markProcessed(messageId)) {
             return;
         }
 

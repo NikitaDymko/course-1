@@ -31,11 +31,23 @@ const STORAGE = {
    ========================================================================= */
 let productsCache = [];
 
+// Справочник товаров нужен для выпадающих списков (форма заказа, форма остатка),
+// поэтому здесь намеренно вычитываем все страницы постранично, а не грузим
+// миллионы строк одним запросом. Таблицы же показывают по одной странице.
 async function fetchProducts(force) {
     if (!force && productsCache.length > 0) {
         return productsCache;
     }
-    productsCache = await apiGet("/product");
+    const all = [];
+    let page = 0;
+    let totalPages = 1;
+    do {
+        const chunk = await apiGet("/product?page=" + page + "&size=100");
+        all.push(...(chunk.content || []));
+        totalPages = chunk.totalPages || 1;
+        page += 1;
+    } while (page < totalPages);
+    productsCache = all;
     return productsCache;
 }
 
@@ -262,7 +274,7 @@ async function apiPut(path, body) {
         throw new Error("Сессия истекла, выполните вход повторно");
     }
     if (response.status === 403) {
-        throw new Error("Недостаточно прав для выполнения операции (требуется роль PRODUCT_MANAGER)");
+        throw new Error("Недостаточно прав для выполнения операции (требуется роль товароведа)");
     }
     if (!response.ok) {
         throw new Error(await readErrorMessage(response, path));
@@ -281,7 +293,7 @@ async function apiDelete(path) {
         throw new Error("Сессия истекла, выполните вход повторно");
     }
     if (response.status === 403) {
-        throw new Error("Недостаточно прав для выполнения операции (требуется роль PRODUCT_MANAGER)");
+        throw new Error("Недостаточно прав для выполнения операции (требуется роль товароведа)");
     }
     if (!response.ok) {
         throw new Error(await readErrorMessage(response, path));
@@ -334,6 +346,62 @@ function renderTable(container, columns, rows, emptyText) {
     container.innerHTML = html;
 }
 
+/* =========================================================================
+   Постраничная навигация
+   -------------------------------------------------------------------------
+   Бэкенд отдаёт PageResponse: { content, page, size, totalElements, totalPages }.
+   Таблица рисует только текущую страницу, а под ней — кнопки «Назад/Вперёд»
+   и счётчик «Страница X из Y». Так клиент не получает миллионы строк сразу.
+   ========================================================================= */
+const PAGE_SIZE = 20;
+
+// Состояние страниц по каждому списку (ключ — имя вкладки/таблицы).
+const pageState = {};
+
+function getPage(key) {
+    return pageState[key] || 0;
+}
+
+function setPage(key, value) {
+    pageState[key] = Math.max(value, 0);
+}
+
+// Строит URL с параметрами пагинации, сохраняя уже имеющиеся query-параметры.
+function pagedPath(path, page, size) {
+    const sep = path.indexOf("?") === -1 ? "?" : "&";
+    return path + sep + "page=" + page + "&size=" + (size || PAGE_SIZE);
+}
+
+// Рисует таблицу по одной странице PageResponse + панель навигации.
+// onNavigate(page) вызывается при нажатии «Назад/Вперёд».
+function renderPagedTable(container, columns, pageData, emptyText, onNavigate) {
+    const rows = (pageData && pageData.content) || [];
+    renderTable(container, columns, rows, emptyText);
+
+    const totalPages = (pageData && pageData.totalPages) || 0;
+    const current = (pageData && pageData.page) || 0;
+    const totalElements = (pageData && pageData.totalElements) || 0;
+
+    const pager = document.createElement("div");
+    pager.className = "pager";
+
+    const prevDisabled = current <= 0 ? " disabled" : "";
+    const nextDisabled = current >= totalPages - 1 ? " disabled" : "";
+
+    pager.innerHTML =
+        '<button class="pager-btn" data-pager="prev"' + prevDisabled + '>← Назад</button>' +
+        '<span class="pager-info">Страница ' + (totalPages === 0 ? 0 : current + 1) +
+        ' из ' + totalPages + ' · всего ' + totalElements + '</span>' +
+        '<button class="pager-btn" data-pager="next"' + nextDisabled + '>Вперёд →</button>';
+
+    const prev = pager.querySelector('[data-pager="prev"]');
+    const next = pager.querySelector('[data-pager="next"]');
+    if (!prevDisabled) prev.addEventListener("click", () => onNavigate(current - 1));
+    if (!nextDisabled) next.addEventListener("click", () => onNavigate(current + 1));
+
+    container.appendChild(pager);
+}
+
 function showGlobalError(message) {
     const box = document.getElementById("global-error");
     box.textContent = message;
@@ -377,17 +445,38 @@ function activateTab(name) {
 /* =========================================================================
    Загрузчики данных
    ========================================================================= */
-async function loadCatalog() {
+async function loadCatalog(page) {
     const container = document.getElementById("catalog-content");
-    const products = await apiGet("/product");
-    renderTable(container, [
+    const current = page === undefined ? getPage("catalog") : page;
+    setPage("catalog", current);
+    const data = await apiGet(pagedPath("/product", current));
+    renderPagedTable(container, [
         { title: "SKU", key: "sku" },
         { title: "Наименование", key: "name" },
         { title: "Описание", key: "description" },
         { title: "Цена", render: p => money(p.price) },
         { title: "Гарантия, мес.", key: "warrantyMonths" },
         { title: "", render: p => catalogActions(p) }
-    ], products, "Каталог пуст");
+    ], data, "Каталог пуст", p => loadCatalog(p));
+}
+
+// Поиск по каталогу с пагинацией: пустой префикс — весь каталог, иначе /product/search.
+async function searchCatalog(page) {
+    const container = document.getElementById("catalog-content");
+    const current = page === undefined ? getPage("catalog-search") : page;
+    setPage("catalog-search", current);
+    const prefix = document.getElementById("catalog-search").value.trim();
+    const base = prefix
+        ? "/product/search?prefix=" + encodeURIComponent(prefix)
+        : "/product";
+    const data = await apiGet(pagedPath(base, current));
+    renderPagedTable(container, [
+        { title: "SKU", key: "sku" },
+        { title: "Наименование", key: "name" },
+        { title: "Цена", render: p => money(p.price) },
+        { title: "Гарантия, мес.", key: "warrantyMonths" },
+        { title: "", render: p => catalogActions(p) }
+    ], data, "Ничего не найдено", p => searchCatalog(p));
 }
 
 function catalogActions(product) {
@@ -428,16 +517,18 @@ function closeProductCard() {
     document.getElementById("product-card").classList.add("hidden");
 }
 
-async function loadProducts() {
+async function loadProducts(page) {
     const container = document.getElementById("products-content");
-    const products = await apiGet("/product");
-    renderTable(container, [
+    const current = page === undefined ? getPage("products") : page;
+    setPage("products", current);
+    const data = await apiGet(pagedPath("/product", current));
+    renderPagedTable(container, [
         { title: "SKU", key: "sku" },
         { title: "Наименование", key: "name" },
         { title: "Цена", render: p => money(p.price) },
         { title: "Гарантия, мес.", key: "warrantyMonths" },
         { title: "Действия", render: p => productActions(p) }
-    ], products, "Товары отсутствуют");
+    ], data, "Товары отсутствуют", p => loadProducts(p));
 }
 
 function productActions(product) {
@@ -555,15 +646,20 @@ async function deleteProduct(id) {
     }
 }
 
-async function loadInventory() {
+async function loadInventory(page) {
     const container = document.getElementById("inventory-content");
-    const [items] = await Promise.all([apiGet("/inventory"), fetchProducts()]);
-    renderTable(container, [
+    const current = page === undefined ? getPage("inventory") : page;
+    setPage("inventory", current);
+    const [data] = await Promise.all([
+        apiGet(pagedPath("/inventory", current)),
+        fetchProducts()
+    ]);
+    renderPagedTable(container, [
         { title: "ID", key: "id" },
         { title: "Товар", render: i => renderProductCell(i.productId) },
         { title: "Количество", key: "quantity" },
         { title: "Действия", render: i => inventoryActions(i) }
-    ], items, "Остатки отсутствуют");
+    ], data, "Остатки отсутствуют", p => loadInventory(p));
 }
 
 function inventoryActions(item) {
@@ -605,12 +701,14 @@ async function saveInventory() {
     }
 }
 
-async function loadOrders() {
+async function loadOrders(page) {
     const container = document.getElementById("orders-content");
+    const current = page === undefined ? getPage("orders") : page;
+    setPage("orders", current);
     const status = document.getElementById("orders-status").value;
-    const path = status ? "/order/report?status=" + encodeURIComponent(status) : "/order/report";
-    const orders = await apiGet(path);
-    renderTable(container, [
+    const base = status ? "/order/report?status=" + encodeURIComponent(status) : "/order/report";
+    const data = await apiGet(pagedPath(base, current));
+    renderPagedTable(container, [
         { title: "Номер", key: "orderNumber" },
         { title: "Статус", render: o => statusBadge(o.status) },
         { title: "Сумма", render: o => money(o.totalAmount) },
@@ -618,7 +716,7 @@ async function loadOrders() {
         { title: "Оплата", key: "paymentMethod" },
         { title: "Чек", key: "receiptNumber" },
         { title: "Действия", render: o => orderActions(o) }
-    ], orders, "Заказы отсутствуют");
+    ], data, "Заказы отсутствуют", p => loadOrders(p));
 }
 
 function orderActions(order) {
@@ -738,16 +836,18 @@ async function saveOrder() {
 }
 
 /* ---------- Мои заказы ---------- */
-async function loadMyOrders() {
+async function loadMyOrders(page) {
     const container = document.getElementById("my-orders-content");
-    const orders = await apiGet("/order/my");
-    renderTable(container, [
+    const current = page === undefined ? getPage("my-orders") : page;
+    setPage("my-orders", current);
+    const data = await apiGet(pagedPath("/order/my", current));
+    renderPagedTable(container, [
         { title: "Номер", key: "orderNumber" },
         { title: "Статус", render: o => statusBadge(o.status) },
         { title: "К оплате", render: o => money(o.finalAmount) },
         { title: "Создан", key: "createdAt" },
         { title: "Действия", render: o => myOrderActions(o) }
-    ], orders, "У вас пока нет заказов");
+    ], data, "У вас пока нет заказов", p => loadMyOrders(p));
 }
 
 function myOrderActions(order) {
@@ -811,53 +911,72 @@ async function cancelMyOrder(id) {
     }
 }
 
-async function loadNotifications() {
+async function loadNotifications(page) {
     const journalContainer = document.getElementById("notifications-content");
     const callTasksContainer = document.getElementById("calltasks-content");
+    const current = page === undefined ? getPage("notifications") : page;
+    setPage("notifications", current);
 
-    const journal = await apiGet("/notification/journal");
-    renderTable(journalContainer, [
+    const journal = await apiGet(pagedPath("/notification/journal", current));
+    renderPagedTable(journalContainer, [
         { title: "Заказ", key: "orderNumber" },
         { title: "Тип", key: "type" },
         { title: "Получатель", key: "recipient" },
         { title: "Тема", key: "subject" },
         { title: "Время", key: "sentAt" }
-    ], journal, "Журнал уведомлений пуст");
+    ], journal, "Журнал уведомлений пуст", p => loadNotifications(p));
 
-    const callTasks = await apiGet("/notification/call-tasks");
-    renderTable(callTasksContainer, [
+    const callTasks = await apiGet(pagedPath("/notification/call-tasks", current));
+    renderPagedTable(callTasksContainer, [
         { title: "Заказ", key: "orderNumber" },
         { title: "Телефон", key: "phone" },
         { title: "Покупатель", render: t => escapeHtml((t.firstName || "") + " " + (t.lastName || "")) },
         { title: "Причина", key: "reason" },
         { title: "Создано", key: "createdAt" },
         { title: "Выполнено", render: t => t.done ? "да" : "нет" }
-    ], callTasks, "Заданий на звонок нет");
+    ], callTasks, "Заданий на звонок нет", p => loadNotifications(p));
 }
 
 const ALL_ORDER_STATUSES = ["NEW", "ACCEPTED", "AWAITING_PAYMENT", "PAID", "READY", "ISSUED", "REJECTED", "CANCELLED"];
 
-async function loadReport() {
+async function loadReport(page) {
     const container = document.getElementById("report-content");
+    const current = page === undefined ? getPage("report") : page;
+    setPage("report", current);
     const status = document.getElementById("report-status").value;
-    let orders;
+
+    // Каждый запрос отчёта возвращает PageResponse. Для сводки берём
+    // totalElements (общее число заказов), а в таблицу выводим только
+    // текущую страницу — так мы не тянем миллионы строк в браузер.
+    let pageData;
+    let totalElements;
     if (status) {
-        orders = await apiGet("/order/report?status=" + encodeURIComponent(status));
+        pageData = await apiGet(pagedPath("/order/report?status=" + encodeURIComponent(status), current));
+        totalElements = pageData.totalElements;
     } else {
-        // Отчет по всем статусам: сервис требует параметр status, поэтому опрашиваем каждый
+        // Отчет по всем статусам: сервис требует параметр status, поэтому опрашиваем каждый.
+        // Суммируем totalElements по статусам, а строки собираем из первых страниц.
         const chunks = await Promise.all(
-            ALL_ORDER_STATUSES.map(s => apiGet("/order/report?status=" + encodeURIComponent(s)))
+            ALL_ORDER_STATUSES.map(s => apiGet(pagedPath("/order/report?status=" + encodeURIComponent(s), current)))
         );
-        orders = chunks.flat();
+        totalElements = chunks.reduce((sum, c) => sum + (c.totalElements || 0), 0);
+        pageData = {
+            content: chunks.flatMap(c => c.content || []),
+            page: current,
+            size: PAGE_SIZE,
+            totalElements: totalElements,
+            totalPages: Math.max(1, Math.ceil(totalElements / PAGE_SIZE))
+        };
     }
 
+    const orders = pageData.content || [];
     const total = orders.reduce((sum, o) => sum + Number(o.finalAmount || 0), 0);
     const byStatus = {};
     orders.forEach(o => { byStatus[o.status] = (byStatus[o.status] || 0) + 1; });
 
     let summary = '<div class="toolbar" style="gap:24px;font-size:14px;">'
-        + '<span><strong>Заказов:</strong> ' + orders.length + '</span>'
-        + '<span><strong>Сумма к оплате:</strong> ' + money(total) + '</span>'
+        + '<span><strong>Заказов:</strong> ' + totalElements + '</span>'
+        + '<span><strong>Сумма к оплате (на странице):</strong> ' + money(total) + '</span>'
         + '</div>';
 
     let breakdown = '<div class="toolbar" style="gap:12px;font-size:13px;">';
@@ -869,13 +988,13 @@ async function loadReport() {
     container.innerHTML = summary + breakdown;
     const table = document.createElement("div");
     container.appendChild(table);
-    renderTable(table, [
+    renderPagedTable(table, [
         { title: "Номер", key: "orderNumber" },
         { title: "Статус", render: o => statusBadge(o.status) },
         { title: "Сумма", render: o => money(o.totalAmount) },
         { title: "К оплате", render: o => money(o.finalAmount) },
         { title: "Создан", key: "createdAt" }
-    ], orders, "Нет заказов для отчета");
+    ], pageData, "Нет заказов для отчета", p => loadReport(p));
 }
 
 // Фильтр принимает либо числовой id заказа, либо номер заказа (UUID).
@@ -887,27 +1006,49 @@ async function resolveOrderId(value) {
     if (/^\d+$/.test(value)) {
         return value;
     }
-    const orders = await apiGet("/order/report");
-    const order = orders.find(o => o.orderNumber === value);
-    if (!order) {
-        throw new Error("Заказ с номером " + value + " не найден");
-    }
-    return String(order.id);
+    // /order/report теперь возвращает PageResponse — идём по страницам,
+    // пока не найдём заказ с нужным номером.
+    let page = 0;
+    let totalPages = 1;
+    do {
+        const chunk = await apiGet(pagedPath("/order/report", page, 100));
+        const order = (chunk.content || []).find(o => o.orderNumber === value);
+        if (order) {
+            return String(order.id);
+        }
+        totalPages = chunk.totalPages || 1;
+        page += 1;
+    } while (page < totalPages);
+    throw new Error("Заказ с номером " + value + " не найден");
 }
 
-async function loadAudit() {
+async function loadAudit(page) {
     const container = document.getElementById("audit-content");
+    const current = page === undefined ? getPage("audit") : page;
+    setPage("audit", current);
     const filter = document.getElementById("audit-order-id").value.trim();
     const orderId = await resolveOrderId(filter);
-    const path = orderId ? "/order/" + encodeURIComponent(orderId) + "/audit" : "/order/audit";
-    const entries = await apiGet(path);
-    renderTable(container, [
+    const columns = [
         { title: "Заказ", key: "orderId" },
         { title: "Действие", key: "action" },
         { title: "Пользователь", key: "performedBy" },
         { title: "Время", key: "performedAt" },
         { title: "Детали", key: "details" }
-    ], entries, "Журнал действий пуст");
+    ];
+    if (orderId) {
+        // /order/{id}/audit по-прежнему отдаёт обычный список — оборачиваем в страницу.
+        const entries = await apiGet("/order/" + encodeURIComponent(orderId) + "/audit");
+        renderPagedTable(container, columns, {
+            content: entries,
+            page: 0,
+            size: entries.length,
+            totalElements: entries.length,
+            totalPages: entries.length > 0 ? 1 : 0
+        }, "Журнал действий пуст", () => {});
+        return;
+    }
+    const pageData = await apiGet(pagedPath("/order/audit", current));
+    renderPagedTable(container, columns, pageData, "Журнал действий пуст", p => loadAudit(p));
 }
 
 /* =========================================================================
@@ -938,24 +1079,8 @@ function bindEvents() {
 
     document.getElementById("catalog-refresh-btn").addEventListener("click", () =>
         loadCatalog().catch(e => showGlobalError(e.message)));
-    document.getElementById("catalog-search-btn").addEventListener("click", async () => {
-        const prefix = document.getElementById("catalog-search").value.trim();
-        const container = document.getElementById("catalog-content");
-        try {
-            const products = prefix
-                ? await apiGet("/product/search?prefix=" + encodeURIComponent(prefix))
-                : await apiGet("/product");
-            renderTable(container, [
-                { title: "SKU", key: "sku" },
-                { title: "Наименование", key: "name" },
-                { title: "Цена", render: p => money(p.price) },
-                { title: "Гарантия, мес.", key: "warrantyMonths" },
-                { title: "", render: p => catalogActions(p) }
-            ], products, "Ничего не найдено");
-        } catch (e) {
-            showGlobalError(e.message);
-        }
-    });
+    document.getElementById("catalog-search-btn").addEventListener("click", () =>
+        searchCatalog(0).catch(e => showGlobalError(e.message)));
     document.getElementById("catalog-content").addEventListener("click", event => {
         const button = event.target.closest("button[data-catalog-action]");
         if (button && button.dataset.catalogAction === "view") {

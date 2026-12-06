@@ -28,7 +28,7 @@
 |---|---|---|
 | `/api/product/**` | Product Service | любой аутентифицированный |
 | `/api/order/**` | Order Service | любой аутентифицированный (детально — в order-service) |
-| `/api/inventory/**` | Inventory Service | `INVENTORY_MANAGER`, `STOREKEEPER`, `SELLER`, `MANAGER` |
+| `/api/inventory/**` | Inventory Service | `STOREKEEPER`, `SELLER`, `MANAGER` |
 | `/api/notification/**` | Notification Service | `SELLER`, `MANAGER` |
 | `/swagger-ui/**`, `/swagger-api/**`, `/swagger-ui.html`, `/aggregate/**` | Документация | без авторизации |
 

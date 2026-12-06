@@ -8,6 +8,7 @@ import io.github.mitohondriyaa.order.dto.OrderItemRequest;
 import io.github.mitohondriyaa.order.dto.OrderItemResponse;
 import io.github.mitohondriyaa.order.dto.OrderRequest;
 import io.github.mitohondriyaa.order.dto.OrderResponse;
+import io.github.mitohondriyaa.order.dto.PageResponse;
 import io.github.mitohondriyaa.order.dto.UserDetailsResponse;
 import io.github.mitohondriyaa.order.event.OrderCancelledEvent;
 import io.github.mitohondriyaa.order.event.OrderIssuedEvent;
@@ -27,6 +28,10 @@ import io.github.mitohondriyaa.order.repository.OrderRepository;
 import io.github.mitohondriyaa.order.repository.WarrantyRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +54,8 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Slf4j
 public class OrderService {
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final OrderRepository orderRepository;
     private final WarrantyRepository warrantyRepository;
     private final InventoryClient inventoryClient;
@@ -231,6 +238,10 @@ public class OrderService {
     /**
      * Отмена заказа покупателем. Возврат резерва выполняется
      * inventory-service по событию order-cancelled.
+     *
+     * Если заказ уже оплачен (PAID/READY), отмена выполняется как возврат
+     * денег: статус REFUNDED, заполняются refundNumber и refundedAt.
+     * Выданный заказ (ISSUED) отменить нельзя.
      */
     @Transactional
     public void cancelOrder(Long id, String userId) {
@@ -240,6 +251,11 @@ public class OrderService {
 
         if (order.getStatus() == OrderStatus.ISSUED) {
             throw new InvalidOrderStateException("Issued order cannot be cancelled");
+        }
+
+        if (order.getStatus() == OrderStatus.PAID || order.getStatus() == OrderStatus.READY) {
+            refundOrder(order, userId);
+            return;
         }
 
         order.setStatus(OrderStatus.CANCELLED);
@@ -252,11 +268,42 @@ public class OrderService {
         outboxService.save("order-cancelled", "OrderCancelledEvent", toCancelledEvent(order));
     }
 
-    public List<OrderResponse> getOrdersByUserId(String userId) {
-        return orderRepository.findByUserId(userId)
-            .stream()
-            .map(this::toResponse)
-            .toList();
+    /**
+     * Возврат денег по оплаченному заказу (PAID/READY → REFUNDED).
+     *
+     * Генерируется номер документа возврата и фиксируется время.
+     * Товар возвращается на склад через событие order-cancelled.
+     */
+    @Transactional
+    public OrderResponse refundOrder(Long id, Jwt jwt) {
+        Order order = findOrder(id);
+        return refundOrder(order, jwt.getSubject());
+    }
+
+    private OrderResponse refundOrder(Order order, String performedBy) {
+        if (order.getStatus() != OrderStatus.PAID && order.getStatus() != OrderStatus.READY) {
+            throw new InvalidOrderStateException(
+                "Only paid order can be refunded, current status: %s".formatted(order.getStatus())
+            );
+        }
+
+        order.setRefundNumber("RFD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
+        order.setRefundedAt(LocalDateTime.now());
+
+        changeStatus(order, OrderStatus.REFUNDED, performedBy);
+
+        auditService.log(order.getId(), "ORDER_REFUNDED", performedBy,
+            "Order %s refunded, amount %s".formatted(order.getOrderNumber(), order.getFinalAmount()));
+
+        outboxService.save("order-cancelled", "OrderCancelledEvent", toCancelledEvent(order));
+
+        return toResponse(order);
+    }
+
+    public PageResponse<OrderResponse> getOrdersByUserId(String userId, int page, int size) {
+        Pageable pageable = pageable(page, size);
+        Page<Order> orders = orderRepository.findByUserId(userId, pageable);
+        return PageResponse.of(orders, this::toResponse);
     }
 
     public OrderResponse getOrderForUser(Long id, String userId) {
@@ -270,14 +317,19 @@ public class OrderService {
      * Отчет по заказам с заданным статусом.
      * Если статус не указан, возвращаются все заказы.
      */
-    public List<OrderResponse> getOrdersByStatus(OrderStatus status) {
-        List<Order> orders = status == null
-            ? orderRepository.findAll()
-            : orderRepository.findByStatus(status);
+    public PageResponse<OrderResponse> getOrdersByStatus(OrderStatus status, int page, int size) {
+        Pageable pageable = pageable(page, size);
+        Page<Order> orders = status == null
+            ? orderRepository.findAll(pageable)
+            : orderRepository.findByStatus(status, pageable);
 
-        return orders.stream()
-            .map(this::toResponse)
-            .toList();
+        return PageResponse.of(orders, this::toResponse);
+    }
+
+    private Pageable pageable(int page, int size) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        return PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "id"));
     }
 
     private Order findOrder(Long id) {
@@ -358,6 +410,8 @@ public class OrderService {
             order.getPaymentMethod(),
             order.getReceiptNumber(),
             order.getPaidAt(),
+            order.getRefundNumber(),
+            order.getRefundedAt(),
             order.getIssuedAt(),
             order.getCreatedAt(),
             new UserDetailsResponse(

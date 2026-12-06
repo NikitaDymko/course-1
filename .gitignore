@@ -3,10 +3,8 @@ mongodb-product-data/
 mysql-order-data/
 mysql-inventory-data/
 mysql-keycloak-data/
-redis-cache-product-data/
-redis-counter-product-data/
-redis-idempotency-inventory-data/
-redis-idempotency-notification-data/
+mysql-notification-data/
+redis-product-data/
 
 # ===== Локальные переменные окружения =====
 .env

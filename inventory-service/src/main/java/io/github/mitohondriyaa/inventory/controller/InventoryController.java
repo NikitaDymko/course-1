@@ -2,13 +2,11 @@ package io.github.mitohondriyaa.inventory.controller;
 
 import io.github.mitohondriyaa.inventory.dto.InventoryRequest;
 import io.github.mitohondriyaa.inventory.dto.InventoryResponse;
-import io.github.mitohondriyaa.inventory.model.Inventory;
+import io.github.mitohondriyaa.inventory.dto.PageResponse;
 import io.github.mitohondriyaa.inventory.service.InventoryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/inventory")
@@ -24,8 +22,11 @@ public class InventoryController {
 
     @GetMapping
     @ResponseStatus(HttpStatus.OK)
-    public List<InventoryResponse> getAllInventories() {
-        return inventoryService.getAllInventories();
+    public PageResponse<InventoryResponse> getAllInventories(
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return inventoryService.getAllInventories(page, size);
     }
 
     @GetMapping("/{productId}")

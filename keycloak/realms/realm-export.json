@@ -70,7 +70,7 @@
         {
           "id": "5fadceaa-c83b-41f9-ac97-340b5091910d",
           "name": "PRODUCT_MANAGER",
-          "description": "",
+          "description": "Товаровед",
           "composite": false,
           "clientRole": false,
           "containerId": "8bd6b45b-15f7-4ddf-ab85-54fd89274497",
@@ -93,15 +93,6 @@
               ]
             }
           },
-          "clientRole": false,
-          "containerId": "8bd6b45b-15f7-4ddf-ab85-54fd89274497",
-          "attributes": {}
-        },
-        {
-          "id": "f38083e5-6891-4cc7-846e-699d4db8b5e3",
-          "name": "INVENTORY_MANAGER",
-          "description": "",
-          "composite": false,
           "clientRole": false,
           "containerId": "8bd6b45b-15f7-4ddf-ab85-54fd89274497",
           "attributes": {}
@@ -537,7 +528,6 @@
         "realmRoles": [
           "default-roles-microservices-realm",
           "PRODUCT_MANAGER",
-          "INVENTORY_MANAGER",
           "SELLER",
           "CASHIER",
           "STOREKEEPER",

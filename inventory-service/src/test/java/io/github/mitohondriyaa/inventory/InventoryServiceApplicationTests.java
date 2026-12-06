@@ -1,13 +1,14 @@
 package io.github.mitohondriyaa.inventory;
 
-import com.redis.testcontainers.RedisContainer;
-import io.github.mitohondriyaa.inventory.config.TestRedisConfig;
+import io.github.mitohondriyaa.inventory.event.InventoryRejectedEvent;
 import io.github.mitohondriyaa.inventory.model.Inventory;
 import io.github.mitohondriyaa.inventory.model.Reservation;
 import io.github.mitohondriyaa.inventory.repository.InventoryRepository;
 import io.github.mitohondriyaa.inventory.repository.IssueJournalRepository;
+import io.github.mitohondriyaa.inventory.repository.OutboxRepository;
 import io.github.mitohondriyaa.inventory.repository.ReservationRepository;
 import io.github.mitohondriyaa.inventory.service.InventoryService;
+import io.github.mitohondriyaa.inventory.service.OutboxPublisher;
 import io.github.mitohondriyaa.order.event.OrderCancelledEvent;
 import io.github.mitohondriyaa.order.event.OrderIssuedEvent;
 import io.github.mitohondriyaa.order.event.OrderItemEvent;
@@ -26,7 +27,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.Lifecycle;
-import org.springframework.context.annotation.Import;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -55,7 +55,6 @@ import static org.mockito.Mockito.*;
 @TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 @RequiredArgsConstructor
 @ActiveProfiles("test")
-@Import(TestRedisConfig.class)
 class InventoryServiceApplicationTests {
 	static Network network = Network.newNetwork();
 	@ServiceConnection
@@ -77,10 +76,6 @@ class InventoryServiceApplicationTests {
 		.withNetwork(network)
 		.withNetworkAliases("schema-registry")
 		.waitingFor(Wait.forHttp("/subjects"));
-	static RedisContainer redisContainer = new  RedisContainer("redis:8.0")
-		.withExposedPorts(6379)
-		.withNetwork(network)
-		.withNetworkAliases("redis");
 	static final String PRODUCT_ID = "a876af73h3uf3hj";
 	static final String ORDER_NUMBER = "748f7f87ff78893983k";
 	@LocalServerPort
@@ -93,6 +88,8 @@ class InventoryServiceApplicationTests {
 	final InventoryRepository inventoryRepository;
 	final ReservationRepository reservationRepository;
 	final IssueJournalRepository issueJournalRepository;
+	final OutboxRepository outboxRepository;
+	final OutboxPublisher outboxPublisher;
 	@MockitoSpyBean
 	InventoryService inventoryService;
 
@@ -100,7 +97,6 @@ class InventoryServiceApplicationTests {
 		mySQLContainer.start();
 		kafkaContainer.start();
 		schemaRegistryContainer.start();
-		redisContainer.start();
 	}
 
 	@DynamicPropertySource
@@ -109,8 +105,6 @@ class InventoryServiceApplicationTests {
 			() -> "http://localhost:" + schemaRegistryContainer.getMappedPort(8081));
 		registry.add("spring.kafka.consumer.properties.schema.registry.url",
 			() -> "http://localhost:" + schemaRegistryContainer.getMappedPort(8081));
-		registry.add("redis.port",
-			() -> redisContainer.getMappedPort(6379));
 	}
 
 	@BeforeEach
@@ -119,7 +113,7 @@ class InventoryServiceApplicationTests {
 		RestAssured.port = port;
 
 		Map<String, Object> realmAccess = new HashMap<>();
-		realmAccess.put("roles", List.of("INVENTORY_MANAGER"));
+		realmAccess.put("roles", List.of("STOREKEEPER"));
 
 		Jwt jwt = Jwt.withTokenValue("mock-token")
 			.header("alg", "none")
@@ -161,6 +155,22 @@ class InventoryServiceApplicationTests {
 		kafkaTemplate.send(producerRecord);
 	}
 
+	/**
+	 * В тестах планировщик outbox отключён (outbox.scheduling.enabled=false),
+	 * поэтому неопубликованные события отправляем в Kafka вручную.
+	 * Сначала ждём, пока асинхронный слушатель запишет событие в outbox,
+	 * затем публикуем его и проверяем, что запись помечена как опубликованная.
+	 */
+	private void publishOutbox() {
+		Awaitility.await().atMost(Duration.ofSeconds(10))
+			.untilAsserted(() -> {
+				Assertions.assertFalse(outboxRepository.findAll().isEmpty());
+				outboxPublisher.publishPending();
+				Assertions.assertTrue(outboxRepository.findAll().stream()
+					.allMatch(event -> event.isPublished()));
+			});
+	}
+
 	@Test
 	void shouldCreateInventory() {
 		ProductCreatedEvent productCreatedEvent = new ProductCreatedEvent();
@@ -170,7 +180,7 @@ class InventoryServiceApplicationTests {
 
 		Awaitility.await().atMost(Duration.ofSeconds(5))
 			.untilAsserted(() -> verify(inventoryService, atLeastOnce())
-				.createInventory(productCreatedEvent));
+				.createInventory(eq(productCreatedEvent), any()));
 
 		Awaitility.await().atMost(Duration.ofSeconds(5))
 			.untilAsserted(() -> {
@@ -190,6 +200,8 @@ class InventoryServiceApplicationTests {
 		inventoryWith(20);
 
 		send("order-placed", placedEvent(10));
+
+		publishOutbox();
 
 		try (Consumer<String, Object> consumer = consumerFactory.createConsumer("testNotificationService", "test-client")) {
 			consumer.subscribe(List.of("inventory-reserved"));
@@ -214,6 +226,8 @@ class InventoryServiceApplicationTests {
 		inventoryWith(20);
 
 		send("order-placed", placedEvent(25));
+
+		publishOutbox();
 
 		try (Consumer<String, Object> consumer = consumerFactory.createConsumer("testNotificationService", "test-client")) {
 			consumer.subscribe(List.of("inventory-rejected"));
@@ -248,14 +262,19 @@ class InventoryServiceApplicationTests {
 
 		send("order-placed", event);
 
-		try (Consumer<String, Object> consumer = consumerFactory.createConsumer("testNotificationService", "test-client")) {
-			consumer.subscribe(List.of("inventory-rejected"));
+		publishOutbox();
 
-			ConsumerRecords<String , Object> records =
-				KafkaTestUtils.getRecords(consumer, Duration.ofSeconds(5));
+		// Проверяем, что в outbox сохранено и опубликовано событие отказа
+		// именно по этому заказу (потребление из Kafka здесь избыточно и нестабильно).
+		Awaitility.await().atMost(Duration.ofSeconds(10))
+			.untilAsserted(() -> {
+				boolean rejectedSaved = outboxRepository.findAll().stream()
+					.filter(outboxEvent -> "inventory-rejected".equals(outboxEvent.getTopic()))
+					.filter(outboxEvent -> "InventoryRejectedEvent".equals(outboxEvent.getEventType()))
+					.anyMatch(outboxEvent -> outboxEvent.getPayload().contains(ORDER_NUMBER));
 
-			Assertions.assertFalse(records.isEmpty());
-		}
+				Assertions.assertTrue(rejectedSaved);
+			});
 
 		Awaitility.await().atMost(Duration.ofSeconds(5))
 			.untilAsserted(() -> Assertions.assertEquals(20,
@@ -272,7 +291,48 @@ class InventoryServiceApplicationTests {
 			.get("/api/inventory")
 			.then()
 			.statusCode(200)
-			.body("size()", Matchers.is(1));
+			.body("content.size()", Matchers.is(1))
+			.body("page", Matchers.is(0))
+			.body("size", Matchers.is(20))
+			.body("totalElements", Matchers.is(1))
+			.body("totalPages", Matchers.is(1));
+	}
+
+	@Test
+	void shouldPaginateInventories() {
+		for (int i = 0; i < 5; i++) {
+			Inventory inventory = new Inventory();
+			inventory.setProductId(PRODUCT_ID + "-" + i);
+			inventory.setQuantity(10 + i);
+			inventoryRepository.save(inventory);
+		}
+
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.queryParam("page", 0)
+			.queryParam("size", 2)
+			.when()
+			.get("/api/inventory")
+			.then()
+			.statusCode(200)
+			.body("content.size()", Matchers.is(2))
+			.body("totalElements", Matchers.is(5))
+			.body("totalPages", Matchers.is(3));
+	}
+
+	@Test
+	void shouldCapInventoryPageSize() {
+		inventoryWith(20);
+
+		// Клиент просит миллион — сервис отдаёт не больше MAX_PAGE_SIZE (100).
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.queryParam("size", 1000000)
+			.when()
+			.get("/api/inventory")
+			.then()
+			.statusCode(200)
+			.body("size", Matchers.is(100));
 	}
 
 	@Test
@@ -355,7 +415,7 @@ class InventoryServiceApplicationTests {
 
 		Awaitility.await().atMost(Duration.ofSeconds(5))
 			.untilAsserted(() -> verify(inventoryService, atLeastOnce())
-				.deleteInventoryByProductID(eq(productDeletedEvent)));
+				.deleteInventoryByProductID(eq(productDeletedEvent), any()));
 
 		Awaitility.await().atMost(Duration.ofSeconds(5))
 			.untilAsserted(() -> {
@@ -422,6 +482,7 @@ class InventoryServiceApplicationTests {
 		inventoryRepository.deleteAll();
 		reservationRepository.deleteAll();
 		issueJournalRepository.deleteAll();
+		outboxRepository.deleteAll();
 	}
 
 	@AfterAll
@@ -429,7 +490,6 @@ class InventoryServiceApplicationTests {
 		mySQLContainer.stop();
 		kafkaContainer.stop();
 		schemaRegistryContainer.stop();
-		redisContainer.stop();
 		network.close();
 	}
 }

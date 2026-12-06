@@ -15,6 +15,7 @@
 - Redis
 - MySQL и MongoDB
 - Flyway (миграции базы данных)
+- Transactional Outbox (надёжная публикация событий)
 - Docker и Docker Compose
 - Resilience4j
 - Keycloak (OAuth2 / OpenID Connect)
@@ -31,8 +32,7 @@
 | `CASHIER` | Кассир | Регистрация оплаты (наличными / картой), чек |
 | `STOREKEEPER` | Кладовщик | Готовность к выдаче, выдача товара, изменение остатков |
 | `MANAGER` | Руководитель | Утверждение повышенной скидки, отчёты, журнал аудита, все операции |
-| `PRODUCT_MANAGER` | Техническая роль | Управление каталогом товаров (CRUD) |
-| `INVENTORY_MANAGER` | Техническая роль | Управление остатками |
+| `PRODUCT_MANAGER` | Товаровед | Управление каталогом товаров (CRUD) |
 
 Тестовый пользователь `test-user` (пароль `password`) наделён всеми ролями, чтобы можно было пройти весь жизненный цикл заказа из веб-интерфейса.
 
@@ -76,10 +76,8 @@
 
 | Переменная | Описание | Пример значения |
 |------------|----------|-----------------|
-| `REDIS_CACHE_HOST` | Хост Redis для кэша товаров | `redis-cache-product` |
-| `REDIS_CACHE_PORT` | Порт Redis для кэша товаров | `6379` |
-| `REDIS_COUNTER_HOST` | Хост Redis для счётчика товаров | `redis-counter-product` |
-| `REDIS_COUNTER_PORT` | Порт Redis для счётчика товаров | `6379` |
+| `REDIS_HOST` | Хост Redis (кэш товаров и счётчик обращений) | `redis-product` |
+| `REDIS_PORT` | Порт Redis | `6379` |
 | `DB_HOST` | Хост MongoDB | `mongodb-product` |
 | `DB_PORT` | Порт MongoDB | `27017` |
 | `DB_USERNAME` | Имя пользователя MongoDB | `root` |
@@ -108,8 +106,6 @@
 
 | Переменная | Описание | Пример значения |
 |------------|----------|-----------------|
-| `REDIS_IDEMPOTENCY_HOST` | Хост Redis для идемпотентности | `redis-idempotency-inventory` |
-| `REDIS_IDEMPOTENCY_PORT` | Порт Redis для идемпотентности | `6379` |
 | `DB_HOST` | Хост MySQL | `mysql-inventory` |
 | `DB_PORT` | Порт MySQL | `3306` |
 | `DB_USERNAME` | Имя пользователя MySQL | `root` |
@@ -123,8 +119,10 @@
 
 | Переменная | Описание | Пример значения |
 |------------|----------|-----------------|
-| `REDIS_IDEMPOTENCY_HOST` | Хост Redis для идемпотентности | `redis-idempotency-notification` |
-| `REDIS_IDEMPOTENCY_PORT` | Порт Redis для идемпотентности | `6379` |
+| `DB_HOST` | Хост MySQL (идемпотентность, журнал, задачи на обзвон) | `mysql-notification` |
+| `DB_PORT` | Порт MySQL | `3306` |
+| `DB_USERNAME` | Имя пользователя MySQL | `root` |
+| `DB_PASSWORD` | Пароль MySQL | `password` |
 | `KAFKA_BOOTSTRAP_SERVERS` | Адреса брокеров Kafka | `kafka-1:9092,kafka-2:9092` |
 | `SCHEMA_REGISTRY_URL` | Адрес Schema Registry | `http://schema-registry:8081` |
 | `MAIL_HOST` | Хост SMTP-сервера | `sandbox.smtp.mailtrap.io` |

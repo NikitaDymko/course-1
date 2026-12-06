@@ -1,6 +1,6 @@
 # 🛒 Product Service
 
-Сервис каталога товаров. Хранит товары в MongoDB, кэширует их в Redis и публикует события об изменениях в Kafka.
+Сервис каталога товаров. Хранит товары в MongoDB, кэширует их в Redis и публикует события об изменениях в Kafka через transactional outbox (коллекция `outbox` в MongoDB).
 
 ## 📋 Назначение
 
@@ -9,12 +9,14 @@
 - Выдача цены товара для order-service
 - Публикация событий `product-created` и `product-deleted` для inventory-service
 - Кэширование и счётчик обращений в Redis
+- Надёжная публикация событий через transactional outbox (коллекция `outbox`)
 
 ## ⚙️ Технологии
 
 - Java 21, Spring Boot 3.5.3 (Spring MVC)
-- Spring Data MongoDB
+- Spring Data MongoDB (товары + outbox)
 - Spring Data Redis (кэш + счётчик)
+- Transactional outbox + планировщик публикации (`@Scheduled`)
 - Spring Security (OAuth2 JWT Resource Server)
 - Confluent Kafka + Schema Registry (Avro)
 - springdoc-openapi (Swagger UI)
@@ -26,12 +28,26 @@
 | Метод | Путь | Описание | Требуемая роль |
 |-------|------|----------|----------------|
 | `POST` | `/api/product` | Создать товар | `PRODUCT_MANAGER` |
-| `GET` | `/api/product` | Список всех товаров | любой аутентифицированный |
-| `GET` | `/api/product/search?prefix=` | Поиск по префиксу SKU | любой аутентифицированный |
+| `GET` | `/api/product?page=&size=` | Список товаров (постранично) | любой аутентифицированный |
+| `GET` | `/api/product/search?prefix=&page=&size=` | Поиск по префиксу SKU (постранично) | любой аутентифицированный |
 | `GET` | `/api/product/{id}` | Товар по идентификатору | любой аутентифицированный |
 | `PUT` | `/api/product/{id}` | Обновить товар | `PRODUCT_MANAGER` |
 | `DELETE` | `/api/product/{id}` | Удалить товар | `PRODUCT_MANAGER` |
 | `GET` | `/api/product/price/{id}` | Цена товара | любой аутентифицированный |
+
+### Пагинация
+
+Списочные эндпоинты принимают `?page=0&size=20` (нумерация страниц с нуля, `size` по умолчанию 20, максимум 100) и возвращают объект `PageResponse`:
+
+```json
+{
+  "content": [ { "id": "...", "sku": "SKU-001", "name": "Ноутбук" } ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
 
 ### Модель товара
 
@@ -70,6 +86,8 @@ curl -X POST http://localhost:9000/api/product \
 | produce | `product-created` | `avro/product-created.avsc` |
 | produce | `product-deleted` | `avro/product-deleted.avsc` |
 
+Исходящие события сначала сохраняются в коллекцию `outbox` в MongoDB, а затем публикуются в Kafka отдельным планировщиком (`OutboxPublisher`). Заголовок `messageId` переносится в сообщение для идемпотентной обработки на стороне потребителей.
+
 ## ⚙️ Переменные окружения
 
 | Переменная | Описание | По умолчанию |
@@ -78,10 +96,8 @@ curl -X POST http://localhost:9000/api/product \
 | `DB_PORT` | Порт MongoDB | `27017` |
 | `DB_USERNAME` | Пользователь MongoDB | `root` |
 | `DB_PASSWORD` | Пароль MongoDB | `password` |
-| `REDIS_CACHE_HOST` | Хост Redis-кэша | `localhost` |
-| `REDIS_CACHE_PORT` | Порт Redis-кэша | `6379` |
-| `REDIS_COUNTER_HOST` | Хост Redis-счётчика | `localhost` |
-| `REDIS_COUNTER_PORT` | Порт Redis-счётчика | `6380` |
+| `REDIS_HOST` | Хост Redis (кэш товаров и счётчик обращений) | `localhost` |
+| `REDIS_PORT` | Порт Redis | `6379` |
 | `AUTH_SERVER_URL` | URL Keycloak | `http://localhost:8088` |
 | `AUTH_SERVER_REALM` | Realm Keycloak | `microservices-realm` |
 | `KAFKA_BOOTSTRAP_SERVERS` | Брокеры Kafka | `localhost:29092,localhost:29093` |

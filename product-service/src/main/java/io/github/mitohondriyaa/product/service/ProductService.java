@@ -1,5 +1,6 @@
 package io.github.mitohondriyaa.product.service;
 
+import io.github.mitohondriyaa.product.dto.PageResponse;
 import io.github.mitohondriyaa.product.dto.ProductRequest;
 import io.github.mitohondriyaa.product.dto.ProductResponse;
 import io.github.mitohondriyaa.product.event.ProductCreatedEvent;
@@ -8,24 +9,32 @@ import io.github.mitohondriyaa.product.exception.NotFoundException;
 import io.github.mitohondriyaa.product.model.Product;
 import io.github.mitohondriyaa.product.repository.ProductRepository;
 import lombok.RequiredArgsConstructor;
-import org.apache.kafka.clients.producer.ProducerRecord;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 public class ProductService {
+    // Префиксы ключей Redis: кэш и счётчик делят один инстанс,
+    // поэтому их ключи обязаны быть разными.
+    private static final String CACHE_KEY_PREFIX = "product:cache:";
+    private static final String COUNTER_KEY_PREFIX = "product:views:";
+    // Верхняя граница размера страницы: защита от запроса «дайте всё».
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final ProductRepository productRepository;
     private final RedisCacheService redisCacheService;
     private final RedisCounterService redisCounterService;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final OutboxService outboxService;
     @Value("${cache.threshold}")
     private Integer cacheThreshold;
 
@@ -44,31 +53,42 @@ public class ProductService {
         ProductCreatedEvent productCreatedEvent = new ProductCreatedEvent();
         productCreatedEvent.setProductId(product.getId());
 
-        ProducerRecord<String, Object> producerRecord
-            = new ProducerRecord<>("product-created", productCreatedEvent);
-        producerRecord.headers().add("messageId", UUID.randomUUID().toString().getBytes());
-
-        kafkaTemplate.send(producerRecord);
+        outboxService.save("product-created", "ProductCreatedEvent", productCreatedEvent);
 
         return toResponse(product);
     }
 
-    public List<ProductResponse> getAllProducts() {
-        return productRepository.findAll()
-                .stream()
-                .map(this::toResponse)
-                .toList();
+    /**
+     * Страница каталога с сортировкой по id.
+     */
+    public PageResponse<ProductResponse> getAllProducts(int page, int size) {
+        Pageable pageable = pageable(page, size);
+        Page<Product> products = productRepository.findAll(pageable);
+        return PageResponse.of(products, this::toResponse);
     }
 
-    public List<ProductResponse> searchBySkuPrefix(String prefix) {
-        return productRepository.findBySkuStartingWith(prefix)
-                .stream()
-                .map(this::toResponse)
-                .toList();
+    public PageResponse<ProductResponse> searchBySkuPrefix(String prefix, int page, int size) {
+        Pageable pageable = pageable(page, size);
+        Page<Product> products = productRepository.findBySkuStartingWith(prefix, pageable);
+        return PageResponse.of(products, this::toResponse);
+    }
+
+    /**
+     * Ограничивает номер и размер страницы допустимыми значениями.
+     */
+    private Pageable pageable(int page, int size) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        return PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.ASC, "id"));
     }
 
     public ProductResponse getProductById(String id) {
-        Object cached = redisCacheService.getValue(id);
+        // Кэш и счётчик живут в одном Redis, поэтому ключи разведены по префиксам:
+        // иначе INCR счётчика создаёт ключ с тем же именем, что и ключ кэша.
+        String cacheKey = CACHE_KEY_PREFIX + id;
+        String counterKey = COUNTER_KEY_PREFIX + id;
+
+        Object cached = redisCacheService.getValue(cacheKey);
 
         if (cached != null) {
             return (ProductResponse) cached;
@@ -78,10 +98,10 @@ public class ProductService {
             .orElseThrow(() -> new NotFoundException("Product not found"));
         ProductResponse productResponse = toResponse(product);
 
-        Long count = redisCounterService.incrementAndGet(id);
+        Long count = redisCounterService.incrementAndGet(counterKey);
 
         if (count >= cacheThreshold) {
-            redisCacheService.setValue(id, productResponse);
+            redisCacheService.setValue(cacheKey, productResponse);
         }
 
         return productResponse;
@@ -102,8 +122,8 @@ public class ProductService {
 
         ProductResponse productResponse = toResponse(product);
 
-        redisCacheService.delete(id);
-        redisCounterService.delete(id);
+        redisCacheService.delete(CACHE_KEY_PREFIX + id);
+        redisCounterService.delete(COUNTER_KEY_PREFIX + id);
 
         return productResponse;
     }
@@ -114,17 +134,13 @@ public class ProductService {
 
         productRepository.delete(product);
 
-        redisCacheService.delete(id);
-        redisCounterService.delete(id);
+        redisCacheService.delete(CACHE_KEY_PREFIX + id);
+        redisCounterService.delete(COUNTER_KEY_PREFIX + id);
 
         ProductDeletedEvent productDeletedEvent = new ProductDeletedEvent();
         productDeletedEvent.setProductId(product.getId());
 
-        ProducerRecord<String, Object> producerRecord
-            = new ProducerRecord<>("product-deleted", productDeletedEvent);
-        producerRecord.headers().add("messageId", UUID.randomUUID().toString().getBytes());
-
-        kafkaTemplate.send(producerRecord);
+        outboxService.save("product-deleted", "ProductDeletedEvent", productDeletedEvent);
     }
 
     public BigDecimal findPriceById(String id) {

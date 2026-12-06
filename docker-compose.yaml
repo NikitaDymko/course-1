@@ -40,22 +40,14 @@ services:
       retries: 10
       start_period: 20s
 
-  redis-cache-product:
+  # Один инстанс Redis на кэш товаров и счётчик обращений.
+  # Оба вида данных живут по TTL, поэтому вытеснение по памяти не используется.
+  redis-product:
     image: redis:8.0
-    container_name: redis-cache-product
+    container_name: redis-product
+    command: ["redis-server", "--maxmemory-policy", "noeviction"]
     volumes:
-      - ./redis-cache-product-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-
-  redis-counter-product:
-    image: redis:8.0
-    container_name: redis-counter-product
-    volumes:
-      - ./redis-counter-product-data:/data
+      - ./redis-product-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -69,10 +61,8 @@ services:
     image: ndymko/ecommerce-product-service:latest
     container_name: product-service
     environment:
-      REDIS_CACHE_HOST: redis-cache-product
-      REDIS_CACHE_PORT: 6379
-      REDIS_COUNTER_HOST: redis-counter-product
-      REDIS_COUNTER_PORT: 6379
+      REDIS_HOST: redis-product
+      REDIS_PORT: 6379
       DB_USERNAME: ${MONGO_ROOT_USERNAME:-root}
       DB_PASSWORD: ${MONGO_ROOT_PASSWORD:-password}
       DB_HOST: mongodb-product
@@ -84,9 +74,7 @@ services:
     depends_on:
       mongodb-product:
         condition: service_healthy
-      redis-cache-product:
-        condition: service_healthy
-      redis-counter-product:
+      redis-product:
         condition: service_healthy
       kafka-1:
         condition: service_started
@@ -264,17 +252,6 @@ services:
       retries: 15
       start_period: 30s
 
-  redis-idempotency-inventory:
-    image: redis:8.0
-    container_name: redis-idempotency-inventory
-    volumes:
-      - ./redis-idempotency-inventory-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-
   inventory-service:
     build:
       context: ../inventory-service
@@ -282,8 +259,6 @@ services:
     image: ndymko/ecommerce-inventory-service:latest
     container_name: inventory-service
     environment:
-      REDIS_IDEMPOTENCY_HOST: redis-idempotency-inventory
-      REDIS_IDEMPOTENCY_PORT: 6379
       DB_HOST: mysql-inventory
       DB_PORT: 3306
       DB_USERNAME: root
@@ -295,23 +270,25 @@ services:
     depends_on:
       mysql-inventory:
         condition: service_healthy
-      redis-idempotency-inventory:
-        condition: service_healthy
       kafka-1:
         condition: service_healthy
       schema-registry:
         condition: service_healthy
 
   # ----------------------------------------------------------- Notification
-  redis-idempotency-notification:
-    image: redis:8.0
-    container_name: redis-idempotency-notification
+  mysql-notification:
+    image: mysql:8
+    container_name: mysql-notification
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-password}
+      MYSQL_DATABASE: notification_service
     volumes:
-      - ./redis-idempotency-notification-data:/data
+      - ./mysql-notification-data:/var/lib/mysql
+      - ../notification-service/src/main/resources/db/migration:/docker-entrypoint-initdb.d
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ppassword"]
       interval: 10s
-      timeout: 3s
+      timeout: 5s
       retries: 10
 
   notification-service:
@@ -323,14 +300,16 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
-      REDIS_IDEMPOTENCY_HOST: redis-idempotency-notification
-      REDIS_IDEMPOTENCY_PORT: 6379
+      DB_HOST: mysql-notification
+      DB_PORT: 3306
+      DB_USERNAME: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-password}
       MAIL_HOST: ${MAIL_HOST:-sandbox.smtp.mailtrap.io}
       MAIL_PORT: ${MAIL_PORT:-2525}
       MAIL_USERNAME: ${MAIL_USERNAME:-}
       MAIL_PASSWORD: ${MAIL_PASSWORD:-}
     depends_on:
-      redis-idempotency-notification:
+      mysql-notification:
         condition: service_healthy
       kafka-1:
         condition: service_healthy

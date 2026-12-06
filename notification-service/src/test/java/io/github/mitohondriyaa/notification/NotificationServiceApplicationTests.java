@@ -1,9 +1,7 @@
 package io.github.mitohondriyaa.notification;
 
-import com.redis.testcontainers.RedisContainer;
 import io.github.mitohondriyaa.inventory.event.InventoryRejectedEvent;
 import io.github.mitohondriyaa.inventory.event.InventoryReservedEvent;
-import io.github.mitohondriyaa.notification.config.TestRedisConfig;
 import io.github.mitohondriyaa.notification.service.NotificationJournalService;
 import io.github.mitohondriyaa.order.event.OrderIssuedEvent;
 import io.github.mitohondriyaa.order.event.OrderItemEvent;
@@ -19,7 +17,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.Lifecycle;
-import org.springframework.context.annotation.Import;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.mail.MailSendException;
@@ -31,6 +28,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestConstructor;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.kafka.ConfluentKafkaContainer;
@@ -45,7 +43,6 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
 @TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
-@Import(TestRedisConfig.class)
 @RequiredArgsConstructor
 class NotificationServiceApplicationTests {
 	static Network network = Network.newNetwork();
@@ -63,10 +60,11 @@ class NotificationServiceApplicationTests {
 		.withNetwork(network)
 		.withNetworkAliases("schema-registry")
 		.waitingFor(Wait.forHttp("/subjects"));
-	static RedisContainer redisContainer = new  RedisContainer("redis:8.0")
-		.withExposedPorts(6379)
+	@ServiceConnection
+	@SuppressWarnings("resource")
+	static MySQLContainer<?> mySQLContainer = new MySQLContainer<>("mysql:8")
 		.withNetwork(network)
-		.withNetworkAliases("redis");
+		.withNetworkAliases("mysql");
 	@LocalServerPort
 	Integer port;
 	final KafkaListenerEndpointRegistry kafkaListenerEndpointRegistry;
@@ -76,9 +74,9 @@ class NotificationServiceApplicationTests {
 	JavaMailSender mailSender;
 
 	static {
+		mySQLContainer.start();
 		kafkaContainer.start();
 		schemaRegistryContainer.start();
-		redisContainer.start();
 	}
 
 	@DynamicPropertySource
@@ -87,8 +85,6 @@ class NotificationServiceApplicationTests {
 			() -> "http://localhost:" + schemaRegistryContainer.getMappedPort(8081));
 		registry.add("spring.kafka.consumer.properties.schema.registry.url",
 			() -> "http://localhost:" + schemaRegistryContainer.getMappedPort(8081));
-		registry.add("redis.port",
-			() -> redisContainer.getMappedPort(6379));
 	}
 
 	@BeforeEach
@@ -262,9 +258,9 @@ class NotificationServiceApplicationTests {
 
 	@AfterAll
 	static void stopContainers() {
+		mySQLContainer.stop();
 		kafkaContainer.stop();
 		schemaRegistryContainer.stop();
-		redisContainer.stop();
 		network.close();
 	}
 }

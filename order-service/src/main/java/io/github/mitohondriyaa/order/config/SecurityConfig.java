@@ -55,9 +55,9 @@ public class SecurityConfig {
                     "/swagger-api/**",
                     "/swagger-ui.html")
                 .permitAll()
-                // Оформление заказа — продавец или клиент (любой аутентифицированный)
+                // Оформление заказа — продавец (сотрудник магазина)
                 .requestMatchers(HttpMethod.POST, "/api/order")
-                .authenticated()
+                .hasAnyRole("SELLER", "MANAGER")
                 // Подтверждение/отклонение заказа — продавец
                 .requestMatchers(HttpMethod.POST, "/api/order/*/accept", "/api/order/*/reject")
                 .hasAnyRole("SELLER", "MANAGER")

@@ -6,7 +6,7 @@
 
 - Оформление заказа с позициями, данными покупателя и скидкой
 - Жизненный цикл: `NEW → ACCEPTED → AWAITING_PAYMENT → PAID → READY → ISSUED`
-- Отклонение (`REJECTED`) и отмена (`CANCELLED`)
+- Отклонение (`REJECTED`), отмена до оплаты (`CANCELLED`) и возврат денег после оплаты (`REFUNDED`)
 - Расчёт стоимости: `S = Σ pi·qi`, `C = S·(1 − d/100)`
 - Скидка свыше 5 % требует подтверждения руководителя
 - Журнал аудита всех действий по заказу
@@ -30,7 +30,7 @@
 | Метод | Путь | Описание | Требуемая роль |
 |-------|------|----------|----------------|
 | `POST` | `/api/order` | Оформить заказ | любой аутентифицированный |
-| `GET` | `/api/order/my` | Мои заказы | любой аутентифицированный |
+| `GET` | `/api/order/my?page=&size=` | Мои заказы (постранично) | любой аутентифицированный |
 | `GET` | `/api/order/my/{id}` | Мой заказ по id | любой аутентифицированный |
 | `DELETE` | `/api/order/my/{id}` | Отменить свой заказ | любой аутентифицированный |
 | `POST` | `/api/order/{id}/accept` | Принять заказ | `SELLER`, `MANAGER` |
@@ -38,10 +38,27 @@
 | `POST` | `/api/order/{id}/await-payment` | Перевести на оплату | `SELLER`, `MANAGER` |
 | `POST` | `/api/order/{id}/pay?paymentMethod=CASH\|CARD` | Принять оплату | `CASHIER`, `MANAGER` |
 | `POST` | `/api/order/{id}/ready` | Готов к выдаче | `STOREKEEPER`, `MANAGER` |
+| `POST` | `/api/order/{id}/refund` | Вернуть деньги по оплаченному заказу | `CASHIER`, `MANAGER` |
 | `POST` | `/api/order/{id}/issue` | Выдать товар | `STOREKEEPER`, `MANAGER` |
-| `GET` | `/api/order/report?status=` | Отчёт по статусу | `MANAGER` |
-| `GET` | `/api/order/audit` | Общий журнал аудита | `MANAGER` |
+| `GET` | `/api/order/report?status=&page=&size=` | Отчёт по статусу (постранично) | `MANAGER` |
+| `GET` | `/api/order/audit?page=&size=` | Общий журнал аудита (постранично) | `MANAGER` |
 | `GET` | `/api/order/{id}/audit` | Журнал по заказу | `MANAGER` |
+
+### Пагинация
+
+Эндпоинты `/api/order/my`, `/api/order/report` и `/api/order/audit` принимают `?page=0&size=20` (нумерация страниц с нуля, `size` по умолчанию 20, максимум 100) и возвращают объект `PageResponse`:
+
+```json
+{
+  "content": [ { "id": 1, "orderNumber": "bb360f3a-...", "status": "CREATED" } ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+Эндпоинт `/api/order/{id}/audit` по-прежнему возвращает обычный массив (журнал одного заказа).
 
 ### Создание заказа
 
@@ -78,6 +95,8 @@
   "paymentMethod": null,
   "receiptNumber": null,
   "paidAt": null,
+  "refundNumber": null,
+  "refundedAt": null,
   "issuedAt": null,
   "createdAt": "2026-11-22T20:27:24",
   "customer": { "email": "buyer@example.com", "firstName": "Иван", "lastName": "Петров", "phone": "+79000000000" }
@@ -93,6 +112,20 @@ curl -X POST "http://localhost:9000/api/order/2/pay?paymentMethod=CARD" -H "Auth
 curl -X POST "http://localhost:9000/api/order/2/ready"         -H "Authorization: Bearer $TOKEN"
 curl -X POST "http://localhost:9000/api/order/2/issue"         -H "Authorization: Bearer $TOKEN"
 ```
+
+### Возврат денег
+
+Оплаченный заказ (`PAID` или `READY`) можно вернуть. Возврат переводит заказ в
+`REFUNDED`, заполняет `refundNumber` (номер документа возврата) и `refundedAt`,
+а также публикует событие `order-cancelled` — товар возвращается на склад.
+
+```bash
+curl -X POST "http://localhost:9000/api/order/2/refund" -H "Authorization: Bearer $TOKEN"
+```
+
+Тот же результат даёт отмена оплаченного заказа через `DELETE /api/order/my/{id}`.
+Выданный заказ (`ISSUED`) вернуть нельзя. Возврат оформляется так же, как оплата:
+генерируется номер документа и время.
 
 ## 📨 Kafka
 

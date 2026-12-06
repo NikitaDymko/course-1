@@ -58,6 +58,14 @@ public class Order {
     @Column(name = "paid_at")
     private LocalDateTime paidAt;
 
+    /** Номер документа возврата денег (заполняется при REFUNDED). */
+    @Column(name = "refund_number")
+    private String refundNumber;
+
+    /** Момент возврата денег покупателю. */
+    @Column(name = "refunded_at")
+    private LocalDateTime refundedAt;
+
     @Column(name = "issued_at")
     private LocalDateTime issuedAt;
 

@@ -18,6 +18,8 @@ public record OrderResponse(
     PaymentMethod paymentMethod,
     String receiptNumber,
     LocalDateTime paidAt,
+    String refundNumber,
+    LocalDateTime refundedAt,
     LocalDateTime issuedAt,
     LocalDateTime createdAt,
     UserDetailsResponse customer

@@ -1,5 +1,6 @@
 package io.github.mitohondriyaa.notification.controller;
 
+import io.github.mitohondriyaa.notification.dto.PageResponse;
 import io.github.mitohondriyaa.notification.model.CallTask;
 import io.github.mitohondriyaa.notification.model.NotificationRecord;
 import io.github.mitohondriyaa.notification.service.NotificationJournalService;
@@ -17,8 +18,11 @@ public class NotificationController {
 
     @GetMapping("/journal")
     @ResponseStatus(HttpStatus.OK)
-    public List<NotificationRecord> getJournal() {
-        return journalService.getJournal();
+    public PageResponse<NotificationRecord> getJournal(
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return journalService.getJournal(page, size);
     }
 
     @GetMapping("/journal/{orderNumber}")
@@ -29,7 +33,10 @@ public class NotificationController {
 
     @GetMapping("/call-tasks")
     @ResponseStatus(HttpStatus.OK)
-    public List<CallTask> getCallTasks() {
-        return journalService.getCallTasks();
+    public PageResponse<CallTask> getCallTasks(
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "20") int size
+    ) {
+        return journalService.getCallTasks(page, size);
     }
 }

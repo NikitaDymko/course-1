@@ -7,6 +7,7 @@ import io.github.mitohondriyaa.order.model.Customer;
 import io.github.mitohondriyaa.order.model.Order;
 import io.github.mitohondriyaa.order.model.OrderItem;
 import io.github.mitohondriyaa.order.model.OrderStatus;
+import io.github.mitohondriyaa.order.model.PaymentMethod;
 import io.github.mitohondriyaa.order.repository.OrderRepository;
 import io.github.mitohondriyaa.order.stub.InventoryClientStub;
 import io.github.mitohondriyaa.order.stub.ProductClientStub;
@@ -261,6 +262,75 @@ class OrderServiceApplicationTests {
 
 		Order cancelled = orderRepository.findById(id).orElseThrow();
 		Assertions.assertEquals(OrderStatus.CANCELLED, cancelled.getStatus());
+		Assertions.assertNull(cancelled.getRefundNumber());
+		Assertions.assertNull(cancelled.getRefundedAt());
+	}
+
+	@Test
+	void shouldRefundPaidOrder() {
+		Order order = newOrder();
+		order.setStatus(OrderStatus.PAID);
+		order.setPaymentMethod(PaymentMethod.CARD);
+		order.setReceiptNumber("RCPT-TEST0001");
+		order.setPaidAt(java.time.LocalDateTime.now());
+		Long id = orderRepository.save(order).getId();
+
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.when()
+			.post("/api/order/" + id + "/refund")
+			.then()
+			.statusCode(200)
+			.body("status", Matchers.is("REFUNDED"))
+			.body("refundNumber", Matchers.startsWith("RFD-"))
+			.body("refundedAt", Matchers.notNullValue());
+
+		Order refunded = orderRepository.findById(id).orElseThrow();
+		Assertions.assertEquals(OrderStatus.REFUNDED, refunded.getStatus());
+		Assertions.assertNotNull(refunded.getRefundNumber());
+		Assertions.assertNotNull(refunded.getRefundedAt());
+		// Номер чека об оплате сохраняется как история.
+		Assertions.assertEquals("RCPT-TEST0001", refunded.getReceiptNumber());
+
+		Assertions.assertTrue(outboxRepository.findAll().stream()
+			.anyMatch(event -> "order-cancelled".equals(event.getTopic())));
+	}
+
+	@Test
+	void shouldRefundPaidOrderViaCancel() {
+		Order order = newOrder();
+		order.setStatus(OrderStatus.PAID);
+		order.setPaymentMethod(PaymentMethod.CASH);
+		order.setReceiptNumber("RCPT-TEST0002");
+		order.setPaidAt(java.time.LocalDateTime.now());
+		Long id = orderRepository.save(order).getId();
+
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.when()
+			.delete("/api/order/my/" + id)
+			.then()
+			.statusCode(204);
+
+		Order refunded = orderRepository.findById(id).orElseThrow();
+		Assertions.assertEquals(OrderStatus.REFUNDED, refunded.getStatus());
+		Assertions.assertNotNull(refunded.getRefundNumber());
+	}
+
+	@Test
+	void shouldRejectRefundOfUnpaidOrder() {
+		Long id = orderRepository.save(newOrder()).getId();
+
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.when()
+			.post("/api/order/" + id + "/refund")
+			.then()
+			.statusCode(409);
+
+		Order unchanged = orderRepository.findById(id).orElseThrow();
+		Assertions.assertEquals(OrderStatus.NEW, unchanged.getStatus());
+		Assertions.assertNull(unchanged.getRefundNumber());
 	}
 
 	@Test
@@ -375,7 +445,32 @@ class OrderServiceApplicationTests {
 			.get("/api/order/my")
 			.then()
 			.statusCode(200)
-			.body("size()", Matchers.is(1));
+			.body("content.size()", Matchers.is(1))
+			.body("page", Matchers.is(0))
+			.body("size", Matchers.is(20))
+			.body("totalElements", Matchers.is(1))
+			.body("totalPages", Matchers.is(1));
+	}
+
+	@Test
+	void shouldPaginateMyOrders() {
+		for (int i = 0; i < 5; i++) {
+			Order order = newOrder();
+			order.setOrderNumber("ORD-PAGE-" + i);
+			orderRepository.save(order);
+		}
+
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.queryParam("page", 0)
+			.queryParam("size", 2)
+			.when()
+			.get("/api/order/my")
+			.then()
+			.statusCode(200)
+			.body("content.size()", Matchers.is(2))
+			.body("totalElements", Matchers.is(5))
+			.body("totalPages", Matchers.is(3));
 	}
 
 	@Test
@@ -422,7 +517,25 @@ class OrderServiceApplicationTests {
 			.get("/api/order/report")
 			.then()
 			.statusCode(200)
-			.body("size()", Matchers.is(1));
+			.body("content.size()", Matchers.is(1))
+			.body("totalElements", Matchers.is(1));
+	}
+
+	@Test
+	void shouldCapReportPageSize() {
+		Order order = newOrder();
+		order.setStatus(OrderStatus.PAID);
+		orderRepository.save(order);
+
+		// Клиент просит миллион — сервис отдаёт не больше MAX_PAGE_SIZE (100).
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.queryParam("size", 1000000)
+			.when()
+			.get("/api/order/report")
+			.then()
+			.statusCode(200)
+			.body("size", Matchers.is(100));
 	}
 
 	@Test
@@ -469,6 +582,30 @@ class OrderServiceApplicationTests {
 			.then()
 			.statusCode(200)
 			.body("size()", Matchers.greaterThanOrEqualTo(1));
+	}
+
+	@Test
+	void shouldPaginateAuditLog() {
+		Long id = orderRepository.save(newOrder()).getId();
+
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.when()
+			.post("/api/order/" + id + "/accept")
+			.then()
+			.statusCode(200);
+
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.queryParam("page", 0)
+			.queryParam("size", 1)
+			.when()
+			.get("/api/order/audit")
+			.then()
+			.statusCode(200)
+			.body("content.size()", Matchers.is(1))
+			.body("size", Matchers.is(1))
+			.body("totalElements", Matchers.greaterThanOrEqualTo(1));
 	}
 
 	@AfterEach

@@ -1,6 +1,6 @@
 # 📦 Inventory Service
 
-Сервис складских остатков. Резервирует товары по событиям заказов, ведёт журнал выдачи и обеспечивает идемпотентность обработки сообщений через Redis.
+Сервис складских остатков. Резервирует товары по событиям заказов, ведёт журнал выдачи и обеспечивает идемпотентность обработки сообщений через MySQL (таблица `t_processed_messages`). Исходящие события публикуются через transactional outbox (таблица `t_outbox`).
 
 ## 📋 Назначение
 
@@ -12,13 +12,14 @@
 - Возврат остатка при `order-cancelled`
 - Списание при `order-issued` + запись в журнал выдачи
 - Удаление остатка при `product-deleted`
-- Идемпотентность через Redis (`message-id`)
+- Идемпотентность через MySQL (`t_processed_messages`, заголовок `messageId`)
+- Надёжная публикация событий через transactional outbox (`t_outbox`)
 
 ## ⚙️ Технологии
 
 - Java 21, Spring Boot 3.5.3 (Spring MVC)
-- Spring Data JPA + MySQL + Flyway
-- Spring Data Redis (идемпотентность)
+- Spring Data JPA + MySQL + Flyway (идемпотентность обработки сообщений, outbox)
+- Transactional outbox + планировщик публикации (`@Scheduled`)
 - Spring Security (OAuth2 JWT Resource Server)
 - Confluent Kafka + Schema Registry (Avro)
 - springdoc-openapi (Swagger UI)
@@ -29,10 +30,24 @@
 
 | Метод | Путь | Описание | Требуемая роль |
 |-------|------|----------|----------------|
-| `GET` | `/api/inventory` | Все остатки | `STOREKEEPER`, `SELLER`, `INVENTORY_MANAGER`, `MANAGER` |
-| `GET` | `/api/inventory/{productId}` | Остаток по товару | `STOREKEEPER`, `SELLER`, `INVENTORY_MANAGER`, `MANAGER` |
-| `GET` | `/api/inventory/check?productId=&quantity=` | Проверка наличия | `STOREKEEPER`, `SELLER`, `INVENTORY_MANAGER`, `MANAGER` |
-| `PUT` | `/api/inventory` | Изменить остаток | `STOREKEEPER`, `INVENTORY_MANAGER`, `MANAGER` |
+| `GET` | `/api/inventory?page=&size=` | Остатки (постранично) | `STOREKEEPER`, `SELLER`, `MANAGER` |
+| `GET` | `/api/inventory/{productId}` | Остаток по товару | `STOREKEEPER`, `SELLER`, `MANAGER` |
+| `GET` | `/api/inventory/check?productId=&quantity=` | Проверка наличия | `STOREKEEPER`, `SELLER`, `MANAGER` |
+| `PUT` | `/api/inventory` | Изменить остаток | `STOREKEEPER`, `MANAGER` |
+
+### Пагинация
+
+`GET /api/inventory` принимает `?page=0&size=20` (нумерация страниц с нуля, `size` по умолчанию 20, максимум 100) и возвращает объект `PageResponse`:
+
+```json
+{
+  "content": [ { "id": 3, "productId": "6b03467ed20a43ccdd88f1d2", "quantity": 25 } ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
 
 ### Модель остатка
 
@@ -65,6 +80,8 @@ curl -X PUT http://localhost:9000/api/inventory \
 | produce | `inventory-reserved` | `avro/inventory-reserved.avsc` |
 | produce | `inventory-rejected` | `avro/inventory-rejected.avsc` |
 
+Исходящие события сначала сохраняются в таблицу `t_outbox` в той же транзакции, что и изменение остатка, а затем публикуются в Kafka отдельным планировщиком (`OutboxPublisher`). Заголовок `messageId` переносится в сообщение для идемпотентной обработки на стороне потребителей.
+
 ## ⚙️ Переменные окружения
 
 | Переменная | Описание | По умолчанию |
@@ -73,8 +90,6 @@ curl -X PUT http://localhost:9000/api/inventory \
 | `DB_PORT` | Порт MySQL | `3307` |
 | `DB_USERNAME` | Пользователь MySQL | `root` |
 | `DB_PASSWORD` | Пароль MySQL | `password` |
-| `REDIS_IDEMPOTENCY_HOST` | Хост Redis идемпотентности | `localhost` |
-| `REDIS_IDEMPOTENCY_PORT` | Порт Redis идемпотентности | `6381` |
 | `AUTH_SERVER_URL` | URL Keycloak | `http://localhost:8088` |
 | `AUTH_SERVER_REALM` | Realm Keycloak | `microservices-realm` |
 | `KAFKA_BOOTSTRAP_SERVERS` | Брокеры Kafka | `localhost:29092,localhost:29093` |
@@ -94,4 +109,4 @@ curl -X PUT http://localhost:9000/api/inventory \
 ./mvnw test
 ```
 
-Testcontainers: MySQL, Redis, Kafka, Schema Registry.
+Testcontainers: MySQL, Kafka, Schema Registry.

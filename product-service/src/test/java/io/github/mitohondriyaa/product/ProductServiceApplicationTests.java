@@ -3,7 +3,9 @@ package io.github.mitohondriyaa.product;
 import com.redis.testcontainers.RedisContainer;
 import io.github.mitohondriyaa.product.config.TestRedisConfig;
 import io.github.mitohondriyaa.product.model.Product;
+import io.github.mitohondriyaa.product.repository.OutboxRepository;
 import io.github.mitohondriyaa.product.repository.ProductRepository;
+import io.github.mitohondriyaa.product.service.OutboxPublisher;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +32,7 @@ import org.testcontainers.containers.MongoDBContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.kafka.ConfluentKafkaContainer;
+import org.testcontainers.shaded.org.awaitility.Awaitility;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -64,14 +67,10 @@ class ProductServiceApplicationTests {
 		.withNetwork(network)
 		.withNetworkAliases("schema-registry")
 		.waitingFor(Wait.forHttp("/subjects"));
-	static RedisContainer cacheRedisContainer = new RedisContainer("redis:8.0")
+	static RedisContainer redisContainer = new RedisContainer("redis:8.0")
 		.withExposedPorts(6379)
 		.withNetwork(network)
-		.withNetworkAliases("redis_cache");
-	static RedisContainer counterRedisContainer = new RedisContainer("redis:8.0")
-		.withExposedPorts(6379)
-		.withNetwork(network)
-		.withNetworkAliases("redis_counter");
+		.withNetworkAliases("redis");
 	@LocalServerPort
 	Integer port;
 	@MockitoBean
@@ -79,13 +78,14 @@ class ProductServiceApplicationTests {
 	final ConsumerFactory<String, Object> consumerFactory;
 	final RedisTemplate<String, Object> redisCacheRedisTemplate;
 	final ProductRepository productRepository;
+	final OutboxRepository outboxRepository;
+	final OutboxPublisher outboxPublisher;
 
 	static {
 		mongoDBContainer.start();
 		kafkaContainer.start();
 		schemaRegistryContainer.start();
-		cacheRedisContainer.start();
-		counterRedisContainer.start();
+		redisContainer.start();
 	}
 
 	@DynamicPropertySource
@@ -94,10 +94,8 @@ class ProductServiceApplicationTests {
 			() -> "http://localhost:" + schemaRegistryContainer.getMappedPort(8081));
 		registry.add("spring.kafka.consumer.properties.schema.registry.url",
 			() -> "http://localhost:" + schemaRegistryContainer.getMappedPort(8081));
-		registry.add("redis.cache.port",
-			() -> cacheRedisContainer.getMappedPort(6379));
-		registry.add("redis.counter.port",
-			() -> counterRedisContainer.getMappedPort(6379));
+		registry.add("redis.port",
+			() -> redisContainer.getMappedPort(6379));
 	}
 
 	@BeforeEach
@@ -118,6 +116,22 @@ class ProductServiceApplicationTests {
 			.build();
 
 		when(jwtDecoder.decode(anyString())).thenReturn(jwt);
+	}
+
+	/**
+	 * В тестах планировщик outbox отключён (outbox.scheduling.enabled=false),
+	 * поэтому неопубликованные события отправляем в Kafka вручную.
+	 * Сначала ждём, пока сервис запишет событие в outbox, затем публикуем
+	 * его и проверяем, что запись помечена как опубликованная.
+	 */
+	private void publishOutbox() {
+		Awaitility.await().atMost(Duration.ofSeconds(10))
+			.untilAsserted(() -> {
+				Assertions.assertFalse(outboxRepository.findAll().isEmpty());
+				outboxPublisher.publishPending();
+				Assertions.assertTrue(outboxRepository.findAll().stream()
+					.allMatch(event -> event.isPublished()));
+			});
 	}
 
 	private Product newProduct() {
@@ -159,6 +173,8 @@ class ProductServiceApplicationTests {
 			.extract()
 			.path("id");
 
+		publishOutbox();
+
 		try (Consumer<String, Object> consumer = consumerFactory.createConsumer()) {
 			consumer.subscribe(List.of("product-created"));
 
@@ -181,12 +197,62 @@ class ProductServiceApplicationTests {
 			.get("/api/product")
 			.then()
 			.statusCode(200)
-			.body("size()", Matchers.is(1));
+			.body("content.size()", Matchers.is(1))
+			.body("page", Matchers.is(0))
+			.body("size", Matchers.is(20))
+			.body("totalElements", Matchers.is(1))
+			.body("totalPages", Matchers.is(1));
+	}
+
+	@Test
+	void shouldPaginateProducts() {
+		for (int i = 0; i < 5; i++) {
+			Product product = newProduct();
+			product.setSku("SKU-10" + i);
+			productRepository.save(product);
+		}
+
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.queryParam("page", 0)
+			.queryParam("size", 2)
+			.when()
+			.get("/api/product")
+			.then()
+			.statusCode(200)
+			.body("content.size()", Matchers.is(2))
+			.body("totalElements", Matchers.is(5))
+			.body("totalPages", Matchers.is(3));
+	}
+
+	@Test
+	void shouldCapPageSize() {
+		productRepository.save(newProduct());
+
+		// Клиент просит миллион — сервис отдаёт не больше MAX_PAGE_SIZE (100).
+		RestAssured.given()
+			.header("Authorization", "Bearer mock-token")
+			.queryParam("size", 1000000)
+			.when()
+			.get("/api/product")
+			.then()
+			.statusCode(200)
+			.body("size", Matchers.is(100));
 	}
 
 	@Test
 	public void shouldGetProductById() {
 		String id = productRepository.save(newProduct()).getId();
+
+		// Кэш и счётчик теперь в одном Redis: чистим его перед тестом,
+		// иначе счётчик обращений переполняется и кэш включается раньше времени.
+		redisCacheRedisTemplate.getConnectionFactory()
+			.getConnection()
+			.serverCommands()
+			.flushAll();
+
+		// Ключи кэша и счётчика разведены по префиксам (см. ProductService).
+		String cacheKey = "product:cache:" + id;
 
 		for (int i = 0; i < 4; i++) {
 			RestAssured.given()
@@ -196,7 +262,7 @@ class ProductServiceApplicationTests {
 				.then()
 				.statusCode(200);
 
-			Assertions.assertFalse(redisCacheRedisTemplate.hasKey(id));
+			Assertions.assertFalse(redisCacheRedisTemplate.hasKey(cacheKey));
 		}
 
 		RestAssured.given()
@@ -212,7 +278,7 @@ class ProductServiceApplicationTests {
 			.body("price", Matchers.is(799))
 			.body("warrantyMonths", Matchers.is(12));
 
-		Assertions.assertTrue(redisCacheRedisTemplate.hasKey(id));
+		Assertions.assertTrue(redisCacheRedisTemplate.hasKey(cacheKey));
 	}
 
 	@Test
@@ -255,6 +321,8 @@ class ProductServiceApplicationTests {
 			.delete("/api/product/" + id)
 			.then()
 			.statusCode(204);
+
+		publishOutbox();
 
 		try (Consumer<String, Object> consumer = consumerFactory.createConsumer()) {
 			consumer.subscribe(List.of("product-deleted"));
@@ -302,7 +370,8 @@ class ProductServiceApplicationTests {
 			.get("/api/product/search")
 			.then()
 			.statusCode(200)
-			.body("size()", Matchers.is(2));
+			.body("content.size()", Matchers.is(2))
+			.body("totalElements", Matchers.is(2));
 	}
 
 	@Test
@@ -318,6 +387,7 @@ class ProductServiceApplicationTests {
 	@AfterEach
 	void tearDown() {
 		productRepository.deleteAll();
+		outboxRepository.deleteAll();
 	}
 
 	@AfterAll
@@ -325,8 +395,7 @@ class ProductServiceApplicationTests {
 		mongoDBContainer.stop();
 		kafkaContainer.stop();
 		schemaRegistryContainer.stop();
-		cacheRedisContainer.stop();
-		counterRedisContainer.stop();
+		redisContainer.stop();
 		network.close();
 	}
 }

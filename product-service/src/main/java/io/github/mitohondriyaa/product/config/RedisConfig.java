@@ -1,6 +1,5 @@
 package io.github.mitohondriyaa.product.config;
 
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,35 +11,32 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 
+/**
+ * Один инстанс Redis на кэш товаров и счётчик обращений.
+ *
+ * Оба вида данных живут по TTL (кэш — минуты, счётчик — секунды),
+ * поэтому вытеснение по памяти не используется (maxmemory-policy=noeviction).
+ * Разделение на два инстанса не требуется: конфликта политик вытеснения нет.
+ */
 @Configuration
 @Profile("!test")
 public class RedisConfig {
-    @Value("${redis.cache.host}")
-    private String redisCacheHost;
-    @Value("${redis.cache.port}")
-    private Integer redisCachePort;
-    @Value("${redis.counter.host}")
-    private String redisCounterHost;
-    @Value("${redis.counter.port}")
-    private Integer redisCounterPort;
+    @Value("${redis.host}")
+    private String redisHost;
+    @Value("${redis.port}")
+    private Integer redisPort;
 
     @Bean
-    public RedisConnectionFactory redisCacheConnectionFactory() {
-        return new LettuceConnectionFactory(redisCacheHost, redisCachePort);
-    }
-
-    @Bean
-    public RedisConnectionFactory redisCounterConnectionFactory() {
-        return new LettuceConnectionFactory(redisCounterHost, redisCounterPort);
+    public RedisConnectionFactory redisConnectionFactory() {
+        return new LettuceConnectionFactory(redisHost, redisPort);
     }
 
     @Bean(name = "redisTemplate")
     public RedisTemplate<String, Object> redisCacheRedisTemplate(
-        @Qualifier("redisCacheConnectionFactory")
-        RedisConnectionFactory redisCacheConnectionFactory
-    ){
+        RedisConnectionFactory redisConnectionFactory
+    ) {
         RedisTemplate<String, Object> redisTemplate = new RedisTemplate<>();
-        redisTemplate.setConnectionFactory(redisCacheConnectionFactory);
+        redisTemplate.setConnectionFactory(redisConnectionFactory);
         redisTemplate.setKeySerializer(new StringRedisSerializer());
         redisTemplate.setValueSerializer(new GenericJackson2JsonRedisSerializer());
 
@@ -49,9 +45,8 @@ public class RedisConfig {
 
     @Bean
     public StringRedisTemplate redisCounterStringRedisTemplate(
-        @Qualifier("redisCounterConnectionFactory")
-        RedisConnectionFactory redisCounterConnectionFactory
+        RedisConnectionFactory redisConnectionFactory
     ) {
-        return new StringRedisTemplate(redisCounterConnectionFactory);
+        return new StringRedisTemplate(redisConnectionFactory);
     }
 }

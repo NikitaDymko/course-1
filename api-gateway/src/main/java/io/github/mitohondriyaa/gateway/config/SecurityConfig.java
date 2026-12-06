@@ -61,7 +61,7 @@ public class SecurityConfig {
                 )
                 .permitAll()
                 .pathMatchers("/api/inventory/**")
-                .hasAnyRole("INVENTORY_MANAGER", "STOREKEEPER", "SELLER", "MANAGER")
+                .hasAnyRole("STOREKEEPER", "SELLER", "MANAGER")
                 .pathMatchers("/api/notification/**")
                 .hasAnyRole("SELLER", "MANAGER")
                 .anyExchange()

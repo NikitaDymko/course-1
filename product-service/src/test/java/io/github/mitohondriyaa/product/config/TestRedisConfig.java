@@ -1,6 +1,5 @@
 package io.github.mitohondriyaa.product.config;
 
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -13,28 +12,20 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 
 @TestConfiguration
 public class TestRedisConfig {
-    @Value("${redis.cache.port}")
-    private int redisCachePort;
-    @Value("${redis.counter.port}")
-    private int redisCounterPort;
+    @Value("${redis.port}")
+    private int redisPort;
 
     @Bean
-    public RedisConnectionFactory redisCacheConnectionFactory() {
-        return new LettuceConnectionFactory("localhost", redisCachePort);
-    }
-
-    @Bean
-    public RedisConnectionFactory redisCounterConnectionFactory() {
-        return new LettuceConnectionFactory("localhost", redisCounterPort);
+    public RedisConnectionFactory redisConnectionFactory() {
+        return new LettuceConnectionFactory("localhost", redisPort);
     }
 
     @Bean(name = "redisTemplate")
     public RedisTemplate<String, Object> redisCacheRedisTemplate(
-        @Qualifier("redisCacheConnectionFactory")
-        RedisConnectionFactory redisCacheConnectionFactory
-    ){
+        RedisConnectionFactory redisConnectionFactory
+    ) {
         RedisTemplate<String, Object> redisTemplate = new RedisTemplate<>();
-        redisTemplate.setConnectionFactory(redisCacheConnectionFactory);
+        redisTemplate.setConnectionFactory(redisConnectionFactory);
         redisTemplate.setKeySerializer(new StringRedisSerializer());
         redisTemplate.setValueSerializer(new GenericJackson2JsonRedisSerializer());
 
@@ -43,9 +34,8 @@ public class TestRedisConfig {
 
     @Bean
     public StringRedisTemplate redisCounterStringRedisTemplate(
-        @Qualifier("redisCounterConnectionFactory")
-        RedisConnectionFactory redisCounterConnectionFactory
+        RedisConnectionFactory redisConnectionFactory
     ) {
-        return new StringRedisTemplate(redisCounterConnectionFactory);
+        return new StringRedisTemplate(redisConnectionFactory);
     }
 }

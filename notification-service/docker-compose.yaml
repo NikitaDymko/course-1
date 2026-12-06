@@ -1,0 +1,12 @@
+services:
+  mysql_notification:
+    image: mysql:8
+    container_name: mysql_notification
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+      MYSQL_DATABASE: notification_service
+    ports:
+      - "3308:3306"
+    volumes:
+      - ./mysql-notification-data:/var/lib/mysql
+      - ./src/main/resources/db/migration:/docker-entrypoint-initdb.d

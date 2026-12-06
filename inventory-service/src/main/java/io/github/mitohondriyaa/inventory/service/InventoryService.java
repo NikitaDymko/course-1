@@ -2,6 +2,7 @@ package io.github.mitohondriyaa.inventory.service;
 
 import io.github.mitohondriyaa.inventory.dto.InventoryRequest;
 import io.github.mitohondriyaa.inventory.dto.InventoryResponse;
+import io.github.mitohondriyaa.inventory.dto.PageResponse;
 import io.github.mitohondriyaa.inventory.event.InventoryRejectedEvent;
 import io.github.mitohondriyaa.inventory.event.InventoryReservedEvent;
 import io.github.mitohondriyaa.inventory.exception.NotFoundException;
@@ -22,9 +23,12 @@ import io.github.mitohondriyaa.product.event.ProductCreatedEvent;
 import io.github.mitohondriyaa.product.event.ProductDeletedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Service;
@@ -32,7 +36,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.UUID;
 
 /**
  * Склад: резервирование товара под заказ по принципу «всё или ничего»,
@@ -42,15 +45,23 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class InventoryService {
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final InventoryRepository inventoryRepository;
     private final ReservationRepository reservationRepository;
     private final IssueJournalRepository issueJournalRepository;
     private final ProcessedMessageRepository processedMessageRepository;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
-    private final RedisService redisService;
+    private final OutboxService outboxService;
 
     @KafkaListener(topics = "product-created")
-    public void createInventory(ProductCreatedEvent productCreatedEvent) {
+    public void createInventory(
+        @Payload ProductCreatedEvent productCreatedEvent,
+        @Header(value = "messageId", required = false) String messageId
+    ) {
+        if (!markProcessed(messageId)) {
+            return;
+        }
+
         Inventory inventory = Inventory.builder()
             .productId(productCreatedEvent.getProductId().toString())
             .quantity(0)
@@ -160,14 +171,24 @@ public class InventoryService {
         }
     }
 
-    public List<InventoryResponse> getAllInventories() {
-        return inventoryRepository.findAll()
-            .stream()
-            .map(inventory -> new InventoryResponse(
-                inventory.getId(),
-                inventory.getProductId(),
-                inventory.getQuantity()))
-            .toList();
+    public PageResponse<InventoryResponse> getAllInventories(int page, int size) {
+        Pageable pageable = pageable(page, size);
+        Page<Inventory> inventories = inventoryRepository.findAll(pageable);
+        return PageResponse.of(inventories, this::toResponse);
+    }
+
+    private Pageable pageable(int page, int size) {
+        int safePage = Math.max(page, 0);
+        int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+        return PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.ASC, "id"));
+    }
+
+    private InventoryResponse toResponse(Inventory inventory) {
+        return new InventoryResponse(
+            inventory.getId(),
+            inventory.getProductId(),
+            inventory.getQuantity()
+        );
     }
 
     public boolean isInStock(String productId, Integer quantity) {
@@ -202,13 +223,24 @@ public class InventoryService {
     }
 
     @KafkaListener(topics = "product-deleted")
-    public void deleteInventoryByProductID(ProductDeletedEvent productDeletedEvent) {
+    public void deleteInventoryByProductID(
+        @Payload ProductDeletedEvent productDeletedEvent,
+        @Header(value = "messageId", required = false) String messageId
+    ) {
+        if (!markProcessed(messageId)) {
+            return;
+        }
+
         inventoryRepository.deleteByProductId(productDeletedEvent.getProductId().toString());
     }
 
     /**
      * Идемпотентность: сообщение с уже обработанным messageId игнорируется.
      * Возвращает true, если сообщение новое и его нужно обработать.
+     *
+     * Проверка existsById и вставка не атомарны, поэтому при одновременной
+     * обработке одного сообщения двумя экземплярами второй получит нарушение
+     * уникального индекса по message_id — это тоже означает «уже обработано».
      */
     private boolean markProcessed(String messageId) {
         if (messageId == null) {
@@ -220,8 +252,13 @@ public class InventoryService {
             return false;
         }
 
-        processedMessageRepository.save(new ProcessedMessage(messageId, LocalDateTime.now()));
-        return true;
+        try {
+            processedMessageRepository.save(new ProcessedMessage(messageId, LocalDateTime.now()));
+            return true;
+        } catch (DataIntegrityViolationException e) {
+            log.info("Message {} was processed concurrently, skipping", messageId);
+            return false;
+        }
     }
 
     private void publishReserved(OrderPlacedEvent orderPlacedEvent) {
@@ -231,7 +268,7 @@ public class InventoryService {
         event.setFirstName(orderPlacedEvent.getFirstName().toString());
         event.setLastName(orderPlacedEvent.getLastName().toString());
 
-        send("inventory-reserved", event);
+        outboxService.save("inventory-reserved", "InventoryReservedEvent", event);
     }
 
     private void publishRejected(OrderPlacedEvent orderPlacedEvent) {
@@ -241,12 +278,6 @@ public class InventoryService {
         event.setFirstName(orderPlacedEvent.getFirstName().toString());
         event.setLastName(orderPlacedEvent.getLastName().toString());
 
-        send("inventory-rejected", event);
-    }
-
-    private void send(String topic, Object event) {
-        ProducerRecord<String, Object> producerRecord = new ProducerRecord<>(topic, event);
-        producerRecord.headers().add("messageId", UUID.randomUUID().toString().getBytes());
-        kafkaTemplate.send(producerRecord);
+        outboxService.save("inventory-rejected", "InventoryRejectedEvent", event);
     }
 }

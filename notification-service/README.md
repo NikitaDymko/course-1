@@ -5,15 +5,16 @@
 ## 📋 Назначение
 
 - Отправка email по событиям (`inventory-reserved`, `inventory-rejected`, `order-status-changed`, `order-issued`)
-- Журнал отправленных уведомлений (Redis)
-- Задачи на обзвон клиентов при отказе в резерве
-- Идемпотентность обработки сообщений через Redis
+- Журнал отправленных уведомлений (MySQL, таблица `t_notification_records`)
+- Задачи на обзвон клиентов при отказе в резерве (MySQL, таблица `t_call_tasks`)
+- Идемпотентность обработки сообщений через MySQL (таблица `t_processed_messages`)
 - REST API для просмотра журнала и задач
 
 ## ⚙️ Технологии
 
 - Java 21, Spring Boot 3.5.3 (Spring MVC)
-- Spring Data Redis (журнал, задачи, идемпотентность)
+- Spring Data JPA + MySQL (идемпотентность, журнал уведомлений, задачи на обзвон)
+- Flyway (миграции схемы БД, `src/main/resources/db/migration`)
 - Spring Mail (SMTP)
 - Spring Security (OAuth2 JWT Resource Server)
 - Confluent Kafka + Schema Registry (Avro)
@@ -25,9 +26,25 @@
 
 | Метод | Путь | Описание | Требуемая роль |
 |-------|------|----------|----------------|
-| `GET` | `/api/notification/journal` | Журнал уведомлений | `SELLER`, `MANAGER` |
+| `GET` | `/api/notification/journal?page=&size=` | Журнал уведомлений (постранично) | `SELLER`, `MANAGER` |
 | `GET` | `/api/notification/journal/{orderNumber}` | Журнал по номеру заказа | `SELLER`, `MANAGER` |
-| `GET` | `/api/notification/call-tasks` | Задачи на обзвон | `SELLER`, `MANAGER` |
+| `GET` | `/api/notification/call-tasks?page=&size=` | Задачи на обзвон (постранично) | `SELLER`, `MANAGER` |
+
+### Пагинация
+
+`/api/notification/journal` и `/api/notification/call-tasks` принимают `?page=0&size=20` (нумерация страниц с нуля, `size` по умолчанию 20, максимум 100) и возвращают объект `PageResponse`:
+
+```json
+{
+  "content": [ { "orderNumber": "bb360f3a-...", "type": "ORDER_STATUS_CHANGED" } ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+`/api/notification/journal/{orderNumber}` по-прежнему возвращает обычный массив.
 
 ### Запись журнала
 
@@ -64,14 +81,16 @@
 | consume | `order-status-changed` | `avro/order-status-changed.avsc` |
 | consume | `order-issued` | `avro/order-issued.avsc` |
 
-Ошибки обработки логируются через [`DefaultErrorHandler`](src/main/java/io/github/mitohondriyaa/notification/config/KafkaConfig.java:18).
+Ошибки обработки логируются через [`DefaultErrorHandler`](src/main/java/io/github/mitohondriyaa/notification/config/KafkaConfig.java:18) (без DLQ — учебный проект).
 
 ## ⚙️ Переменные окружения
 
 | Переменная | Описание | По умолчанию |
 |------------|----------|--------------|
-| `REDIS_IDEMPOTENCY_HOST` | Хост Redis идемпотентности | `localhost` |
-| `REDIS_IDEMPOTENCY_PORT` | Порт Redis идемпотентности | `6381` |
+| `DB_HOST` | Хост MySQL (идемпотентность, журнал, задачи) | `localhost` |
+| `DB_PORT` | Порт MySQL | `3308` |
+| `DB_USERNAME` | Пользователь MySQL | `root` |
+| `DB_PASSWORD` | Пароль MySQL | `password` |
 | `MAIL_HOST` | SMTP-хост | `sandbox.smtp.mailtrap.io` |
 | `MAIL_PORT` | SMTP-порт | `2525` |
 | `MAIL_USERNAME` | SMTP-пользователь | — |
@@ -95,4 +114,4 @@
 ./mvnw test
 ```
 
-Testcontainers: Redis, Kafka, Schema Registry.
+Testcontainers: MySQL, Kafka, Schema Registry.
